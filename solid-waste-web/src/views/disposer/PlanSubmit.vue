@@ -1,0 +1,127 @@
+<template>
+  <div class="plan-submit">
+    <el-breadcrumb separator="/" style="margin-bottom:16px">
+      <el-breadcrumb-item :to="{ path: '/disposer/market' }">固废市场</el-breadcrumb-item>
+      <el-breadcrumb-item>制定处置方案</el-breadcrumb-item>
+    </el-breadcrumb>
+
+    <!-- 固废信息概览 -->
+    <el-card v-if="wasteInfo" style="margin-bottom:20px">
+      <template #header><span>固废信息</span></template>
+      <el-descriptions :column="2" border size="small">
+        <el-descriptions-item label="固废名称">{{ wasteInfo.wasteName }}</el-descriptions-item>
+        <el-descriptions-item label="分类">{{ wasteInfo.categoryName }}</el-descriptions-item>
+        <el-descriptions-item label="数量(吨)">{{ wasteInfo.quantity }}</el-descriptions-item>
+        <el-descriptions-item label="危害等级">{{ hazardText(wasteInfo.hazardLevel) }}</el-descriptions-item>
+        <el-descriptions-item label="产生企业">{{ wasteInfo.enterpriseName }}</el-descriptions-item>
+        <el-descriptions-item label="所在城市">{{ wasteInfo.enterpriseCity }}</el-descriptions-item>
+        <el-descriptions-item label="存放地址" :span="2">{{ wasteInfo.storageAddress || '--' }}</el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
+    <!-- 处置方案表单 -->
+    <el-card>
+      <template #header><span>处置方案</span></template>
+      <el-form :model="form" :rules="rules" ref="formRef" label-width="120px">
+        <el-form-item label="处置方式" prop="disposalMethod">
+          <el-select v-model="form.disposalMethod" placeholder="请选择处置方式" style="width:100%">
+            <el-option label="填埋" value="填埋" />
+            <el-option label="焚烧" value="焚烧" />
+            <el-option label="回收利用" value="回收利用" />
+            <el-option label="堆肥" value="堆肥" />
+            <el-option label="固化稳定化" value="固化稳定化" />
+            <el-option label="资源化处理" value="资源化处理" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="可处置量(吨)" prop="capacity">
+          <el-input-number v-model="form.capacity" :min="0.1" :max="maxCapacity" :precision="2" style="width:100%" />
+          <span class="hint">不超过固废总量 {{ maxCapacity }} 吨</span>
+        </el-form-item>
+        <el-form-item label="报价(元/吨)" prop="price">
+          <el-input-number v-model="form.price" :min="0" :precision="2" style="width:100%" placeholder="请输入处置单价" />
+        </el-form-item>
+        <el-form-item label="方案内容" prop="planContent">
+          <el-input v-model="form.planContent" type="textarea" :rows="5" placeholder="请输入详细的处置方案内容，包括处置工艺、技术路线、预计周期等" />
+        </el-form-item>
+        <el-form-item label="预计周期(天)" prop="estimatedDays">
+          <el-input-number v-model="form.estimatedDays" :min="1" style="width:200px" />
+        </el-form-item>
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="其他需要说明的信息" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="success" size="large" @click="handleSubmit" :loading="submitting">提交方案</el-button>
+          <el-button size="large" @click="$router.back()">返回</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { submitPlan } from '../../api/disposer'
+import { getWasteDetail } from '../../api/public'
+import { getUserInfo } from '../../utils/auth'
+
+const route = useRoute()
+const router = useRouter()
+const userInfo = computed(() => getUserInfo())
+const formRef = ref(null)
+const submitting = ref(false)
+const wasteInfo = ref(null)
+
+const form = reactive({
+  wasteId: null,
+  disposalMethod: '',
+  capacity: null,
+  price: null,
+  planContent: '',
+  estimatedDays: null,
+  remark: ''
+})
+
+const maxCapacity = computed(() => wasteInfo.value?.quantity || 0)
+
+const rules = {
+  disposalMethod: [{ required: true, message: '请选择处置方式', trigger: 'change' }],
+  capacity: [{ required: true, message: '请输入可处置量', trigger: 'blur' }],
+  price: [{ required: true, message: '请输入报价', trigger: 'blur' }],
+  planContent: [{ required: true, message: '请输入方案内容', trigger: 'blur' }],
+  estimatedDays: [{ required: true, message: '请输入预计周期', trigger: 'blur' }]
+}
+
+onMounted(async () => {
+  try {
+    const res = await getWasteDetail(route.params.wasteId)
+    wasteInfo.value = res.data
+    form.wasteId = res.data.id
+    form.capacity = res.data.quantity
+  } catch (e) { /* ignore */ }
+})
+
+async function handleSubmit() {
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+  submitting.value = true
+  try {
+    await submitPlan(userInfo.value?.userId, form)
+    ElMessage.success('处置方案提交成功，等待产生企业确认')
+    router.push('/disposer/plans')
+  } catch (e) { /* ignore */ }
+  finally { submitting.value = false }
+}
+
+/** 危害等级文本映射 */
+function hazardText(level) {
+  const map = { 1: '普通', 2: '中危', 3: '高危' }
+  return map[level] || '普通'
+}
+</script>
+
+<style scoped>
+.plan-submit h3 { font-size: 20px; color: #303133; }
+.hint { color: #909399; font-size: 12px; margin-left: 8px; }
+</style>

@@ -1,0 +1,40 @@
+{
+  "name": "solid-waste-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "京津冀典型固废综合管理系统 - 前端工程",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "axios": "^1.6.2",
+    "bcryptjs": "^3.0.3",
+    "echarts": "^5.4.3",
+    "element-plus": "^2.4.3",
+    "pinia": "^2.1.7",
+    "vue": "3.5.35",
+    "vue-router": "^4.2.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^4.5.2",
+    "vite": "^5.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "vue": "3.5.35",
+      "@vue/shared": "3.5.35",
+      "@vue/runtime-dom": "3.5.35",
+      "@vue/compiler-dom": "3.5.35",
+      "@vue/compiler-sfc": "3.5.35",
+      "@vue/server-renderer": "3.5.35",
+      "@vue/reactivity": "3.5.35"
+    },
+    "ignoredBuiltDependencies": [
+      "esbuild",
+      "vue-demi"
+    ]
+  }
+}

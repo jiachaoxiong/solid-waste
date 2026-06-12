@@ -1,0 +1,193 @@
+-- ==========================================
+-- 京津冀典型固废综合管理系统 — 数据库建表脚本
+-- 数据库名: solid_waste
+-- ==========================================
+
+CREATE DATABASE IF NOT EXISTS solid_waste DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE solid_waste;
+
+-- 用户表
+DROP TABLE IF EXISTS `t_user`;
+CREATE TABLE `t_user` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '用户ID',
+    `username` VARCHAR(50) NOT NULL COMMENT '用户名',
+    `password` VARCHAR(255) NOT NULL COMMENT '密码(BCrypt加密)',
+    `phone` VARCHAR(20) COMMENT '手机号',
+    `email` VARCHAR(100) COMMENT '邮箱',
+    `role` VARCHAR(20) NOT NULL DEFAULT 'PRODUCER' COMMENT '角色(PRODUCER:产生企业/DISPOSER:处置企业/ADMIN:管理员)',
+    `enterprise_id` BIGINT COMMENT '关联企业ID',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:正常 0:禁用)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_username` (`username`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户表';
+
+-- 固废分类目录表
+DROP TABLE IF EXISTS `t_waste_category`;
+CREATE TABLE `t_waste_category` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `parent_id` BIGINT DEFAULT 0 COMMENT '父分类ID(0为一级)',
+    `category_name` VARCHAR(50) NOT NULL COMMENT '分类名称',
+    `category_code` VARCHAR(20) NOT NULL COMMENT '分类编码',
+    `description` VARCHAR(255) COMMENT '分类描述',
+    `sort_order` INT DEFAULT 0 COMMENT '排序',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_code` (`category_code`),
+    KEY `idx_parent` (`parent_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固废分类目录';
+
+-- 固废产生企业表
+DROP TABLE IF EXISTS `t_producer_enterprise`;
+CREATE TABLE `t_producer_enterprise` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT NOT NULL COMMENT '关联用户ID',
+    `enterprise_name` VARCHAR(100) NOT NULL COMMENT '企业名称',
+    `credit_code` VARCHAR(50) COMMENT '统一社会信用代码',
+    `address` VARCHAR(255) COMMENT '企业地址',
+    `province` VARCHAR(20) COMMENT '省(京津冀)',
+    `city` VARCHAR(30) COMMENT '市',
+    `district` VARCHAR(30) COMMENT '区县',
+    `longitude` DECIMAL(10,7) COMMENT '经度',
+    `latitude` DECIMAL(10,7) COMMENT '纬度',
+    `contact_person` VARCHAR(50) COMMENT '联系人',
+    `contact_phone` VARCHAR(20) COMMENT '联系电话',
+    `industry_type` VARCHAR(50) COMMENT '行业类型(钢铁/电力/建筑等)',
+    `license_url` VARCHAR(255) COMMENT '营业执照URL',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:正常 0:禁用)',
+    `audit_status` TINYINT DEFAULT 0 COMMENT '审核状态(0:待审 1:通过 2:驳回)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_city` (`city`),
+    KEY `idx_industry` (`industry_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固废产生企业';
+
+-- 固废处置企业表
+DROP TABLE IF EXISTS `t_disposer_enterprise`;
+CREATE TABLE `t_disposer_enterprise` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT NOT NULL COMMENT '关联用户ID',
+    `enterprise_name` VARCHAR(100) NOT NULL COMMENT '企业名称',
+    `credit_code` VARCHAR(50) COMMENT '统一社会信用代码',
+    `address` VARCHAR(255) COMMENT '企业地址',
+    `province` VARCHAR(20) COMMENT '省(京津冀)',
+    `city` VARCHAR(30) COMMENT '市',
+    `district` VARCHAR(30) COMMENT '区县',
+    `longitude` DECIMAL(10,7) COMMENT '经度',
+    `latitude` DECIMAL(10,7) COMMENT '纬度',
+    `contact_person` VARCHAR(50) COMMENT '联系人',
+    `contact_phone` VARCHAR(20) COMMENT '联系电话',
+    `disposal_capacity` DECIMAL(10,2) COMMENT '年处置能力(吨)',
+    `disposal_types` VARCHAR(500) COMMENT '可处置固废类型(JSON数组)',
+    `license_url` VARCHAR(255) COMMENT '处置许可证URL',
+    `status` TINYINT DEFAULT 1,
+    `audit_status` TINYINT DEFAULT 0,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_city` (`city`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固废处置企业';
+
+-- 固废信息表
+DROP TABLE IF EXISTS `t_waste_info`;
+CREATE TABLE `t_waste_info` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `producer_id` BIGINT NOT NULL COMMENT '产生企业ID',
+    `category_id` BIGINT NOT NULL COMMENT '固废分类ID',
+    `waste_name` VARCHAR(100) NOT NULL COMMENT '固废名称',
+    `waste_code` VARCHAR(50) COMMENT '固废编码',
+    `quantity` DECIMAL(12,2) NOT NULL COMMENT '数量(吨)',
+    `unit` VARCHAR(10) DEFAULT '吨' COMMENT '计量单位',
+    `generation_cycle` VARCHAR(50) COMMENT '产生周期(一次性/日/周/月/年)',
+    `storage_address` VARCHAR(255) COMMENT '存放地址',
+    `longitude` DECIMAL(10,7) COMMENT '存放地经度',
+    `latitude` DECIMAL(10,7) COMMENT '存放地纬度',
+    `composition` TEXT COMMENT '主要成分',
+    `hazard_level` TINYINT DEFAULT 1 COMMENT '危害等级(1:一般 2:关注 3:危险)',
+    `images` VARCHAR(1000) COMMENT '实物图片(JSON数组)',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:待处置 2:处置中 3:已处置 0:已下架)',
+    `publish_time` DATETIME COMMENT '发布时间',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_producer` (`producer_id`),
+    KEY `idx_category` (`category_id`),
+    KEY `idx_status` (`status`),
+    KEY `idx_publish_time` (`publish_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固废信息';
+
+-- 处置订单表
+DROP TABLE IF EXISTS `t_disposal_order`;
+CREATE TABLE `t_disposal_order` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `order_no` VARCHAR(32) NOT NULL COMMENT '订单编号',
+    `waste_id` BIGINT NOT NULL COMMENT '固废信息ID',
+    `producer_id` BIGINT NOT NULL COMMENT '产生企业ID',
+    `disposer_id` BIGINT NOT NULL COMMENT '处置企业ID',
+    `plan_content` TEXT COMMENT '处置方案内容',
+    `disposal_method` VARCHAR(100) COMMENT '处置方式(回收/填埋/焚烧/资源化)',
+    `target_product` VARCHAR(200) COMMENT '再生产品描述',
+    `quoted_price` DECIMAL(12,2) COMMENT '报价(元)',
+    `agreed_quantity` DECIMAL(12,2) COMMENT '约定处置量(吨)',
+    `transport_route` TEXT COMMENT '运输路线(JSON)',
+    `estimated_distance` DECIMAL(8,2) COMMENT '预计距离(公里)',
+    `estimated_cost` DECIMAL(10,2) COMMENT '预估运输成本(元)',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:待确认 2:已确认 3:运输中 4:处置中 5:已完成 6:已取消)',
+    `complete_time` DATETIME COMMENT '完成时间',
+    `rating` TINYINT COMMENT '评价(1-5星)',
+    `remark` VARCHAR(500) COMMENT '评价备注',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_order_no` (`order_no`),
+    KEY `idx_waste` (`waste_id`),
+    KEY `idx_producer` (`producer_id`),
+    KEY `idx_disposer` (`disposer_id`),
+    KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='处置订单';
+
+-- 运输路线记录表
+DROP TABLE IF EXISTS `t_transport_route`;
+CREATE TABLE `t_transport_route` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `origin_addr` VARCHAR(255) NOT NULL COMMENT '起点地址',
+    `origin_lng` DECIMAL(10,7) NOT NULL COMMENT '起点经度',
+    `origin_lat` DECIMAL(10,7) NOT NULL COMMENT '起点纬度',
+    `dest_addr` VARCHAR(255) NOT NULL COMMENT '终点地址',
+    `dest_lng` DECIMAL(10,7) NOT NULL COMMENT '终点经度',
+    `dest_lat` DECIMAL(10,7) NOT NULL COMMENT '终点纬度',
+    `distance_km` DECIMAL(8,2) COMMENT '距离(公里)',
+    `estimated_hours` DECIMAL(5,2) COMMENT '预估耗时(小时)',
+    `route_detail` TEXT COMMENT '路线详情(JSON)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_od` (`origin_lng`, `origin_lat`, `dest_lng`, `dest_lat`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运输路线记录';
+
+-- 再生产品表
+DROP TABLE IF EXISTS `t_disposal_product`;
+CREATE TABLE `t_disposal_product` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `disposer_id` BIGINT NOT NULL COMMENT '处置企业ID',
+    `product_name` VARCHAR(100) NOT NULL COMMENT '产品名称',
+    `product_desc` VARCHAR(500) COMMENT '产品描述',
+    `source_waste` VARCHAR(200) COMMENT '原料固废描述',
+    `images` VARCHAR(1000) COMMENT '产品图片(JSON)',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:上架 0:下架)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_disposer` (`disposer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='再生产品';
