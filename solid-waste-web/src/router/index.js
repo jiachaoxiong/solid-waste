@@ -41,7 +41,8 @@ const routes = [
     children: [
       { path: 'dashboard', name: 'AdminDashboard', component: () => import('../views/admin/DataDashboard.vue') },
       { path: 'enterprises', name: 'EnterpriseAudit', component: () => import('../views/admin/EnterpriseAudit.vue') },
-      { path: 'categories', name: 'CategoryManage', component: () => import('../views/admin/CategoryManage.vue') }
+      { path: 'categories', name: 'CategoryManage', component: () => import('../views/admin/CategoryManage.vue') },
+      { path: 'knowledge', name: 'KnowledgeManage', component: () => import('../views/admin/KnowledgeManage.vue') }
     ]
   }
 ]

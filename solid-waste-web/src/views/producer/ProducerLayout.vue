@@ -60,12 +60,16 @@
       </el-main>
     </el-container>
   </el-container>
+
+  <!-- AI 智能客服 -->
+  <AiChatWidget />
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getUserInfo, logout } from '../../utils/auth'
+import AiChatWidget from '../components/AiChatWidget.vue'
 
 const route = useRoute()
 const router = useRouter()

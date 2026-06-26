@@ -79,6 +79,9 @@
     <footer class="footer">
       <p>京津冀典型固废综合管理系统 &copy; 2026 版权所有</p>
     </footer>
+
+    <!-- AI 智能客服 -->
+    <AiChatWidget />
   </div>
 </template>
 
@@ -87,6 +90,7 @@ import { ref, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { getWasteList, getOverview } from '../api/public'
 import { getUserInfo, isLoggedIn, logout } from '../utils/auth'
+import AiChatWidget from './components/AiChatWidget.vue'
 
 const router = useRouter()
 const keyword = ref('')
