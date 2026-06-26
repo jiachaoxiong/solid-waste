@@ -1,0 +1,54 @@
+/* 暗色模式 — 通过 [data-theme="dark"] 选择器覆盖 */
+
+[data-theme="dark"] {
+  /* 背景色反转 */
+  --page-bg: #1a1a2e;
+  --border-color: #2d2d44;
+
+  /* 文字色反转 */
+  --text-primary: #e4e7ed;
+  --text-regular: #b0b3be;
+  --text-secondary: #73767a;
+
+  /* 品牌色微调（暗色下稍亮） */
+  --color-primary-bg: #1a3a2a;
+
+  /* 侧边栏在暗色下更深 */
+  --sidebar-bg: #0a1f14;
+  --sidebar-hover: #0f2d1c;
+
+  /* 阴影在暗色下用亮色 */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+
+  /* Element Plus 暗色变量 */
+  --el-bg-color: #1a1a2e;
+  --el-bg-color-overlay: #252540;
+  --el-bg-color-page: #16162a;
+  --el-text-color-primary: #e4e7ed;
+  --el-text-color-regular: #b0b3be;
+  --el-border-color: #2d2d44;
+  --el-border-color-light: #252540;
+  --el-fill-color: #252540;
+  --el-fill-color-blank: #1a1a2e;
+  --el-fill-color-light: #2d2d44;
+
+  /* 表格暗色 */
+  --el-table-bg-color: #1a1a2e;
+  --el-table-tr-bg-color: #1a1a2e;
+  --el-table-header-bg-color: #252540;
+  --el-table-row-hover-bg-color: #2d2d44;
+  --el-table-border-color: #2d2d44;
+
+  /* 暗色下卡片背景 */
+  .el-card {
+    background-color: #252540;
+    border-color: #2d2d44;
+  }
+
+  /* 暗色下输入框 */
+  .el-input__wrapper {
+    background-color: #1a1a2e;
+  }
+}
