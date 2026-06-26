@@ -191,3 +191,54 @@ CREATE TABLE `t_disposal_product` (
     PRIMARY KEY (`id`),
     KEY `idx_disposer` (`disposer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='再生产品';
+
+-- ==========================================
+-- AI 能力层数据表
+-- ==========================================
+
+-- 知识库表（多租户隔离：通过 workspace 区分）
+DROP TABLE IF EXISTS `t_knowledge_base`;
+CREATE TABLE `t_knowledge_base` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `name` VARCHAR(100) NOT NULL COMMENT '知识库名称',
+    `description` VARCHAR(500) COMMENT '知识库描述',
+    `workspace_id` BIGINT DEFAULT 0 COMMENT '所属工作空间(0为平台级知识库)',
+    `status` TINYINT DEFAULT 1 COMMENT '状态(1:正常 0:停用)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_workspace` (`workspace_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI知识库';
+
+-- 知识文档表
+DROP TABLE IF EXISTS `t_knowledge_document`;
+CREATE TABLE `t_knowledge_document` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `kb_id` BIGINT NOT NULL COMMENT '关联知识库ID',
+    `filename` VARCHAR(200) NOT NULL COMMENT '原始文件名',
+    `content` MEDIUMTEXT COMMENT '文档原始文本',
+    `chunk_count` INT DEFAULT 0 COMMENT '分段数量',
+    `status` TINYINT DEFAULT 0 COMMENT '处理状态(0:处理中 1:已完成 2:失败)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted` TINYINT DEFAULT 0,
+    PRIMARY KEY (`id`),
+    KEY `idx_kb` (`kb_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI知识文档';
+
+-- AI 对话记录表
+DROP TABLE IF EXISTS `t_ai_conversation`;
+CREATE TABLE `t_ai_conversation` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT NOT NULL COMMENT '用户ID',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话标识(UUID)',
+    `question` TEXT COMMENT '用户问题',
+    `answer` TEXT COMMENT 'AI回答',
+    `sources` JSON COMMENT '引用来源(JSON数组，含doc_id/filename/chunk_text)',
+    `model` VARCHAR(50) COMMENT '使用的模型名称',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    KEY `idx_user` (`user_id`),
+    KEY `idx_session` (`session_id`),
+    PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI对话记录';
