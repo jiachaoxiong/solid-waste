@@ -1,0 +1,67 @@
+/* 京津冀固废平台 — 绿色科技风设计系统 */
+/* 通过覆盖 Element Plus CSS 变量 + 自定义 Token 实现 */
+
+:root {
+  /* ========== 品牌色 ========== */
+  --color-primary: #2D8A56;
+  --color-primary-light: #3CA96A;
+  --color-primary-dark: #1B6D3F;
+  --color-primary-bg: #E8F5E9;
+
+  /* ========== 侧边栏 ========== */
+  --sidebar-bg: #0D3320;
+  --sidebar-hover: #144D2E;
+  --sidebar-text: #A3D9B1;
+  --sidebar-active-text: #FFFFFF;
+
+  /* ========== 功能色 ========== */
+  --color-success: #67C23A;
+  --color-warning: #E6A23C;
+  --color-danger: #F56C6C;
+  --color-info: #409EFF;
+
+  /* ========== 中性色 ========== */
+  --text-primary: #303133;
+  --text-regular: #606266;
+  --text-secondary: #909399;
+  --page-bg: #F3F7F4;
+  --border-color: #E8EDEB;
+
+  /* ========== 间距（4px 体系） ========== */
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 32px;
+  --spacing-2xl: 48px;
+
+  /* ========== 圆角 ========== */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-round: 9999px;
+
+  /* ========== 阴影 ========== */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
+
+  /* ========== 过渡 ========== */
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.3s ease;
+
+  /* ========== 覆盖 Element Plus 主色 ========== */
+  --el-color-primary: #2D8A56;
+  --el-color-primary-light-3: #3CA96A;
+  --el-color-primary-light-5: #5BBD85;
+  --el-color-primary-light-7: #8DD4A8;
+  --el-color-primary-light-8: #B7E5C8;
+  --el-color-primary-light-9: #E8F5E9;
+  --el-color-primary-dark-2: #1B6D3F;
+
+  /* Element Plus 通用圆角 */
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 4px;
+  --el-border-radius-round: 9999px;
+}
