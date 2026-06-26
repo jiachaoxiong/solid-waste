@@ -62,7 +62,7 @@ knife4j:
 
 # DeepSeek AI 配置
 deepseek:
-  api-key: ${DEEPSEEK_API_KEY:your-api-key-here}
+  api-key: REDACTED_API_KEY
   base-url: https://api.deepseek.com
   model: deepseek-chat
 
@@ -70,5 +70,5 @@ deepseek:
 embedding:
   provider: qwen
   qwen:
-    api-key: ${QWEN_API_KEY:your-api-key-here}
+    api-key: REDACTED_API_KEY
     model: text-embedding-v3
