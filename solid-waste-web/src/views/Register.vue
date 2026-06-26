@@ -1,34 +1,42 @@
 <template>
-  <div class="register-container">
-    <div class="register-card">
-      <h1>企业注册</h1>
-      <p class="subtitle">加入京津冀固废管理平台</p>
-      <el-form :model="form" :rules="rules" ref="formRef" label-width="0">
-        <el-form-item prop="username">
-          <el-input v-model="form.username" placeholder="用户名" size="large" />
-        </el-form-item>
-        <el-form-item prop="password">
-          <el-input v-model="form.password" type="password" placeholder="密码" size="large" show-password />
-        </el-form-item>
-        <el-form-item prop="phone">
-          <el-input v-model="form.phone" placeholder="手机号" size="large" />
-        </el-form-item>
-        <el-form-item prop="role">
-          <el-radio-group v-model="form.role">
-            <el-radio-button value="PRODUCER">我是固废产生企业</el-radio-button>
-            <el-radio-button value="DISPOSER">我是固废处置企业</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item prop="enterpriseName">
-          <el-input v-model="form.enterpriseName" placeholder="企业名称" size="large" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" size="large" style="width:100%" @click="handleRegister" :loading="loading">注 册</el-button>
-        </el-form-item>
-      </el-form>
-      <div class="login-link">
-        已有账号？<router-link to="/login">立即登录</router-link>
-      </div>
+  <div class="register-page">
+    <h1 class="register-title">🌿 企业注册</h1>
+    <p class="register-subtitle">加入京津冀固废管理平台</p>
+    <el-form :model="form" :rules="rules" ref="formRef" label-width="0" size="large">
+      <el-form-item prop="username">
+        <el-input v-model="form.username" placeholder="用户名" :prefix-icon="User" />
+      </el-form-item>
+      <el-form-item prop="password">
+        <el-input v-model="form.password" type="password" placeholder="密码（至少6位）" :prefix-icon="Lock" show-password />
+      </el-form-item>
+      <el-form-item prop="phone">
+        <el-input v-model="form.phone" placeholder="手机号" :prefix-icon="Phone" />
+      </el-form-item>
+      <el-form-item prop="role">
+        <div class="role-cards">
+          <div class="role-card" :class="{ active: form.role === 'PRODUCER' }" @click="form.role = 'PRODUCER'">
+            <div class="role-icon">🏭</div>
+            <div class="role-name">固废产生企业</div>
+            <div class="role-desc">我有固废需要处理</div>
+          </div>
+          <div class="role-card" :class="{ active: form.role === 'DISPOSER' }" @click="form.role = 'DISPOSER'">
+            <div class="role-icon">♻️</div>
+            <div class="role-name">固废处置企业</div>
+            <div class="role-desc">我能处理/回收固废</div>
+          </div>
+        </div>
+      </el-form-item>
+      <el-form-item prop="enterpriseName">
+        <el-input v-model="form.enterpriseName" placeholder="企业名称" :prefix-icon="OfficeBuilding" />
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" size="large" style="width:100%;border-radius:8px;" @click="handleRegister" :loading="loading">
+          注 册
+        </el-button>
+      </el-form-item>
+    </el-form>
+    <div class="form-footer">
+      已有账号？<router-link to="/login">立即登录</router-link>
     </div>
   </div>
 </template>
@@ -37,16 +45,21 @@
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { register } from '../api/auth'
-import { setToken, setUserInfo } from '../utils/auth'
+import { User, Lock, Phone, OfficeBuilding } from '@element-plus/icons-vue'
+import { register } from '@/api/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const formRef = ref(null)
 const loading = ref(false)
 const form = reactive({ username: '', password: '', phone: '', role: 'PRODUCER', enterpriseName: '' })
 const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }, { min: 6, message: '密码至少6位', trigger: 'blur' }],
+  password: [
+    { required: true, message: '请输入密码', trigger: 'blur' },
+    { min: 6, message: '密码至少6位', trigger: 'blur' }
+  ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }],
   enterpriseName: [{ required: true, message: '请输入企业名称', trigger: 'blur' }]
@@ -58,39 +71,32 @@ async function handleRegister() {
   loading.value = true
   try {
     const res = await register(form)
-    setToken(res.data.token)
-    setUserInfo(res.data)
+    authStore.setAuth(res.data.token, res.data)
     ElMessage.success('注册成功')
     router.push(form.role === 'PRODUCER' ? '/producer' : '/disposer')
-  } catch (e) {
-    // 错误已在拦截器中处理
-  } finally {
-    loading.value = false
-  }
+  } catch { /* 错误已在拦截器中处理 */ }
+  finally { loading.value = false }
 }
 </script>
 
 <style scoped>
-.register-container {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);
+.register-title { text-align: center; font-size: 22px; color: var(--text-primary); margin-bottom: 4px; }
+.register-subtitle { text-align: center; color: var(--text-secondary); margin-bottom: 24px; font-size: 14px; }
+.form-footer { text-align: center; color: var(--text-secondary); font-size: 14px; }
+.form-footer a { color: var(--color-primary); font-weight: 600; }
+
+.role-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+.role-card {
+  border: 2px solid var(--border-color); border-radius: 8px;
+  padding: 16px; text-align: center; cursor: pointer;
+  transition: all 0.15s ease;
 }
-.register-card {
-  width: 460px;
-  background: #fff;
-  border-radius: 12px;
-  padding: 40px;
-  box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+.role-card:hover { border-color: var(--color-primary-light); }
+.role-card.active {
+  border-color: var(--color-primary);
+  background-color: var(--color-primary-bg);
 }
-.register-card h1 {
-  font-size: 22px;
-  text-align: center;
-  margin-bottom: 8px;
-}
-.subtitle { text-align: center; color: #909399; margin-bottom: 24px; font-size: 14px; }
-.login-link { text-align: center; color: #909399; font-size: 14px; }
-.login-link a { color: #409EFF; }
+.role-icon { font-size: 32px; margin-bottom: 4px; }
+.role-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.role-desc { font-size: 11px; color: var(--text-secondary); margin-top: 2px; }
 </style>
