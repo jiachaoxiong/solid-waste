@@ -59,3 +59,16 @@ knife4j:
   enable: true
   setting:
     language: zh_cn
+
+# DeepSeek AI 配置
+deepseek:
+  api-key: ${DEEPSEEK_API_KEY:your-api-key-here}
+  base-url: https://api.deepseek.com
+  model: deepseek-chat
+
+# Embedding 配置（一期使用通义千问免费 Embedding 或本地方案）
+embedding:
+  provider: qwen
+  qwen:
+    api-key: ${QWEN_API_KEY:your-api-key-here}
+    model: text-embedding-v3
