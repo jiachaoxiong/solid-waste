@@ -21,6 +21,7 @@
         <module>solid-waste-disposal</module>
         <module>solid-waste-transport</module>
         <module>solid-waste-statistics</module>
+        <module>solid-waste-ai</module>
     </modules>
 
     <properties>

@@ -58,6 +58,12 @@
             <groupId>com.github.xiaoymin</groupId>
             <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
         </dependency>
+        <!-- AI能力模块 -->
+        <dependency>
+            <groupId>com.gkzy</groupId>
+            <artifactId>solid-waste-ai</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>
