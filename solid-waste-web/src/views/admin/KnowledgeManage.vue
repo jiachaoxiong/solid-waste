@@ -1,16 +1,17 @@
 <template>
-  <div class="knowledge-manage">
-    <el-card>
-      <template #header>
-        <div class="card-header">
-          <span>📚 AI 知识库管理</span>
-          <el-button type="primary" @click="showCreateDialog">
-            <el-icon><Plus /></el-icon> 新建知识库
-          </el-button>
-        </div>
+  <div class="knowledge-manage page-container">
+    <PageHeader title="知识库管理" description="管理 AI 知识库文档">
+      <template #extra>
+        <el-button type="primary" @click="showCreateDialog">
+          <el-icon><Plus /></el-icon> 新建知识库
+        </el-button>
       </template>
+    </PageHeader>
 
-      <el-table :data="kbList" v-loading="loading" stripe>
+    <SkeletonTable v-if="loading" :rows="5" />
+    <template v-else>
+    <el-card>
+      <el-table :data="kbList" stripe>
         <el-table-column prop="name" label="知识库名称" />
         <el-table-column prop="description" label="描述" />
         <el-table-column prop="createTime" label="创建时间" width="180" />
@@ -22,7 +23,10 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <EmptyState v-if="kbList.length === 0" description="暂无知识库，点击新建开始" />
     </el-card>
+    </template>
 
     <!-- 新建知识库对话框 -->
     <el-dialog v-model="createVisible" title="新建知识库" width="500px">
@@ -90,6 +94,9 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getKnowledgeBaseList, createKnowledgeBase, deleteKnowledgeBase, getDocumentList, uploadDocument, deleteDocument } from '../../api/ai'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 /** 知识库列表加载状态 */
 const loading = ref(false)

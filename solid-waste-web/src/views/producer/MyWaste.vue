@@ -1,12 +1,15 @@
 <template>
-  <div class="my-waste">
-    <div class="page-header">
-      <h3>我的固废</h3>
-      <el-button type="primary" @click="$router.push('/producer/waste/publish')">发布固废</el-button>
-    </div>
+  <div class="my-waste page-container">
+    <PageHeader title="我的固废" description="管理已发布的固废信息">
+      <template #extra>
+        <el-button type="primary" @click="$router.push('/producer/waste/publish')">发布固废</el-button>
+      </template>
+    </PageHeader>
 
+    <SkeletonTable v-if="loading" :rows="5" />
+    <template v-else>
     <el-card style="margin-top:16px">
-      <el-table :data="tableData" stripe v-loading="loading">
+      <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="160" />
         <el-table-column prop="categoryName" label="分类" width="100" align="center" />
         <el-table-column prop="quantity" label="数量(吨)" width="100" align="center" />
@@ -26,6 +29,8 @@
         </el-table-column>
       </el-table>
 
+      <EmptyState v-if="tableData.length === 0" description="暂无固废信息，点击发布固废开始" />
+
       <div class="pagination-wrap" v-if="total > 0">
         <el-pagination
           v-model:current-page="page"
@@ -36,6 +41,7 @@
         />
       </div>
     </el-card>
+    </template>
 
     <!-- 编辑弹窗 -->
     <el-dialog v-model="editVisible" title="编辑固废信息" width="600px">
@@ -66,6 +72,9 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getMyWaste, updateWaste, offlineWaste } from '../../api/producer'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const userInfo = computed(() => getUserInfo())
 const loading = ref(false)

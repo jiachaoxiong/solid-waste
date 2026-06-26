@@ -1,9 +1,6 @@
 <template>
-  <div class="plan-submit">
-    <el-breadcrumb separator="/" style="margin-bottom:16px">
-      <el-breadcrumb-item :to="{ path: '/disposer/market' }">固废市场</el-breadcrumb-item>
-      <el-breadcrumb-item>制定处置方案</el-breadcrumb-item>
-    </el-breadcrumb>
+  <div class="plan-submit page-container">
+    <PageHeader title="提交处置方案" description="为固废制定处置方案" />
 
     <!-- 固废信息概览 -->
     <el-card v-if="wasteInfo" style="margin-bottom:20px">
@@ -65,6 +62,7 @@ import { ElMessage } from 'element-plus'
 import { submitPlan } from '../../api/disposer'
 import { getWasteDetail } from '../../api/public'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
 const router = useRouter()

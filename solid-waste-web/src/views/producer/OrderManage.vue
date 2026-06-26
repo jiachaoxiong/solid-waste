@@ -1,9 +1,9 @@
 <template>
-  <div class="order-manage">
-    <h3>订单管理</h3>
+  <div class="order-manage page-container">
+    <PageHeader title="订单管理" description="查看和管理固废处置订单" />
 
+    <!-- 状态筛选 -->
     <el-card style="margin-top:20px">
-      <!-- 状态筛选 -->
       <el-radio-group v-model="statusFilter" @change="loadData" style="margin-bottom:16px">
         <el-radio-button value="">全部</el-radio-button>
         <el-radio-button :value="1">待确认</el-radio-button>
@@ -14,7 +14,9 @@
         <el-radio-button :value="6">已取消</el-radio-button>
       </el-radio-group>
 
-      <el-table :data="tableData" stripe v-loading="loading">
+      <SkeletonTable v-if="loading" :rows="5" />
+      <template v-else>
+      <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="140" />
         <el-table-column prop="disposerName" label="处置企业" min-width="160" />
         <el-table-column prop="quantity" label="处置量(吨)" width="100" align="center" />
@@ -38,6 +40,8 @@
         </el-table-column>
       </el-table>
 
+      <EmptyState v-if="tableData.length === 0" description="暂无订单数据" />
+
       <div class="pagination-wrap" v-if="total > 0">
         <el-pagination
           v-model:current-page="page"
@@ -47,6 +51,7 @@
           @change="loadData"
         />
       </div>
+      </template>
     </el-card>
 
     <!-- 评价弹窗 -->
@@ -87,6 +92,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { confirmOrder, completeOrder } from '../../api/producer'
 import { getUserInfo } from '../../utils/auth'
 import request from '../../utils/request'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const userInfo = computed(() => getUserInfo())
 const loading = ref(false)

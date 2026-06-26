@@ -1,9 +1,6 @@
 <template>
-  <div class="transport-route">
-    <el-breadcrumb separator="/" style="margin-bottom:16px">
-      <el-breadcrumb-item :to="{ path: '/disposer/orders' }">处置订单</el-breadcrumb-item>
-      <el-breadcrumb-item>运输路线</el-breadcrumb-item>
-    </el-breadcrumb>
+  <div class="transport-route page-container">
+    <PageHeader title="运输路线" description="查看和管理固废运输路线" />
 
     <div v-loading="loading">
       <!-- 路线概览 -->
@@ -79,6 +76,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { calculateRouteByOrder, getOrderDetail } from '../../api/disposer'
+import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
 const loading = ref(false)

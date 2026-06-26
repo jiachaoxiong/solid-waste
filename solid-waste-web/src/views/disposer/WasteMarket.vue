@@ -1,7 +1,6 @@
 <template>
-  <div class="waste-market">
-    <h3>固废市场</h3>
-    <p class="subtitle">浏览可处置的固废信息，选择后提交处置方案</p>
+  <div class="waste-market page-container">
+    <PageHeader title="固废市场" description="浏览可处置的固废信息" />
 
     <!-- 筛选区域 -->
     <el-card style="margin-top:16px;margin-bottom:16px">
@@ -34,8 +33,10 @@
     </el-card>
 
     <!-- 固废列表 -->
+    <SkeletonTable v-if="loading" :rows="5" />
+    <template v-else>
     <el-card>
-      <el-table :data="tableData" stripe v-loading="loading">
+      <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="160" />
         <el-table-column prop="categoryName" label="分类" width="100" align="center" />
         <el-table-column prop="quantity" label="数量(吨)" width="100" align="center" />
@@ -58,6 +59,8 @@
         </el-table-column>
       </el-table>
 
+      <EmptyState v-if="tableData.length === 0" description="暂无固废信息" />
+
       <div class="pagination-wrap" v-if="total > 0">
         <el-pagination
           v-model:current-page="page"
@@ -68,12 +71,16 @@
         />
       </div>
     </el-card>
+    </template>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import { browseMarket } from '../../api/disposer'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const loading = ref(false)
 const tableData = ref([])

@@ -155,12 +155,12 @@ function scrollToBottom() {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #0d4a2d 0%, #2d8a56 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(102, 126, 234, 0.4);
+  box-shadow: 0 4px 16px rgba(45, 138, 86, 0.4);
   transition: all 0.3s;
   color: #fff;
 }
@@ -195,7 +195,7 @@ function scrollToBottom() {
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #0d4a2d 0%, #2d8a56 100%);
   color: #fff;
   font-size: 14px;
   font-weight: 600;
@@ -225,7 +225,7 @@ function scrollToBottom() {
   line-height: 1.6;
 }
 .ai-msg.user .ai-msg-content {
-  background: #409EFF;
+  background: #2D8A56;
   color: #fff;
   border-bottom-right-radius: 4px;
 }
@@ -247,13 +247,13 @@ function scrollToBottom() {
 .ai-sources {
   margin-top: 6px;
   padding: 8px 12px;
-  background: #f0f9eb;
+  background: #e8f5e9;
   border-radius: 8px;
   font-size: 12px;
   max-width: 85%;
 }
 .source-title {
-  color: #67c23a;
+  color: #2D8A56;
   font-weight: 600;
   margin-bottom: 4px;
 }

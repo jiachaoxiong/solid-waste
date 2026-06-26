@@ -1,7 +1,6 @@
 <template>
-  <div class="enterprise-audit">
-    <h3>企业审核</h3>
-    <p class="subtitle">审核新注册的企业信息</p>
+  <div class="enterprise-audit page-container">
+    <PageHeader title="企业审核" description="审核企业注册申请" />
 
     <el-card style="margin-top:20px">
       <el-radio-group v-model="statusFilter" @change="loadData" style="margin-bottom:16px">
@@ -11,7 +10,9 @@
         <el-radio-button value="">全部</el-radio-button>
       </el-radio-group>
 
-      <el-table :data="tableData" stripe v-loading="loading">
+      <SkeletonTable v-if="loading" :rows="5" />
+      <template v-else>
+      <el-table :data="tableData" stripe>
         <el-table-column prop="name" label="企业名称" min-width="180" />
         <el-table-column prop="type" label="企业类型" width="100" align="center">
           <template #default="{ row }">
@@ -41,6 +42,8 @@
         </el-table-column>
       </el-table>
 
+      <EmptyState v-if="tableData.length === 0" description="暂无企业申请" />
+
       <div class="pagination-wrap" v-if="total > 0">
         <el-pagination
           v-model:current-page="page"
@@ -50,6 +53,7 @@
           @change="loadData"
         />
       </div>
+      </template>
     </el-card>
 
     <!-- 企业详情弹窗 -->
@@ -94,6 +98,9 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../utils/request'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const loading = ref(false)
 const rejecting = ref(false)

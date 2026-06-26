@@ -1,6 +1,6 @@
 <template>
-  <div class="my-enterprise">
-    <h3>企业信息管理</h3>
+  <div class="my-enterprise page-container">
+    <PageHeader title="企业信息" description="管理您的企业基本信息和资质" />
     <el-card style="margin-top:20px" v-loading="loading">
       <el-form :model="form" :rules="rules" ref="formRef" label-width="100px">
         <el-row :gutter="20">
@@ -81,6 +81,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getEnterpriseInfo, updateEnterprise } from '../../api/producer'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
 
 const userInfo = computed(() => getUserInfo())
 const formRef = ref(null)

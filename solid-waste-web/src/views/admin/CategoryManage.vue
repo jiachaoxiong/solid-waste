@@ -1,12 +1,15 @@
 <template>
-  <div class="category-manage">
-    <div class="page-header">
-      <h3>固废分类管理</h3>
-      <el-button type="primary" @click="openAdd">新增分类</el-button>
-    </div>
+  <div class="category-manage page-container">
+    <PageHeader title="分类管理" description="管理固废分类体系">
+      <template #extra>
+        <el-button type="primary" @click="openAdd">新增分类</el-button>
+      </template>
+    </PageHeader>
 
+    <SkeletonTable v-if="loading" :rows="5" />
+    <template v-else>
     <el-card style="margin-top:16px">
-      <el-table :data="tableData" stripe v-loading="loading" row-key="id" default-expand-all>
+      <el-table :data="tableData" stripe row-key="id" default-expand-all>
         <el-table-column prop="categoryName" label="分类名称" min-width="180" />
         <el-table-column prop="categoryCode" label="分类编码" width="140" align="center" />
         <el-table-column prop="level" label="层级" width="80" align="center">
@@ -26,7 +29,10 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <EmptyState v-if="tableData.length === 0" description="暂无分类数据" />
     </el-card>
+    </template>
 
     <!-- 新增/编辑弹窗 -->
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑分类' : '新增分类'" width="520px">
@@ -71,6 +77,9 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '../../utils/request'
 import { getCategories } from '../../api/public'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const loading = ref(false)
 const saving = ref(false)

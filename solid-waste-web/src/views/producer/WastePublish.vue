@@ -1,6 +1,6 @@
 <template>
-  <div class="waste-publish">
-    <h3>发布固废信息</h3>
+  <div class="waste-publish page-container">
+    <PageHeader title="发布固废" description="填写固废信息并提交" />
     <el-card style="margin-top:20px">
       <el-form :model="form" :rules="rules" ref="formRef" label-width="120px">
         <el-row :gutter="20">
@@ -80,6 +80,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { publishWaste } from '../../api/producer'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
 const userInfo = computed(() => getUserInfo())

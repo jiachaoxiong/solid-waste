@@ -1,12 +1,15 @@
 <template>
-  <div class="my-products">
-    <div class="page-header">
-      <h3>再生产品管理</h3>
-      <el-button type="success" @click="openAdd">添加产品</el-button>
-    </div>
+  <div class="my-products page-container">
+    <PageHeader title="再生产品" description="管理再生产品信息">
+      <template #extra>
+        <el-button type="success" @click="openAdd">添加产品</el-button>
+      </template>
+    </PageHeader>
 
+    <SkeletonTable v-if="loading" :rows="5" />
+    <template v-else>
     <el-card style="margin-top:16px">
-      <el-table :data="tableData" stripe v-loading="loading">
+      <el-table :data="tableData" stripe>
         <el-table-column prop="name" label="产品名称" min-width="160" />
         <el-table-column prop="category" label="产品类别" width="120" align="center" />
         <el-table-column prop="price" label="参考价格(元)" width="120" align="center" />
@@ -19,8 +22,9 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!loading && tableData.length === 0" description="暂无再生产品，点击添加" />
+      <EmptyState v-if="tableData.length === 0" description="暂无再生产品，点击添加" />
     </el-card>
+    </template>
 
     <!-- 新增/编辑弹窗 -->
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑产品' : '添加产品'" width="520px">
@@ -54,6 +58,9 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProducts, addProduct, updateProduct, deleteProduct } from '../../api/disposer'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const userInfo = computed(() => getUserInfo())
 const loading = ref(false)

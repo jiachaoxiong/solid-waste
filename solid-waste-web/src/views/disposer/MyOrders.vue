@@ -1,7 +1,6 @@
 <template>
-  <div class="my-orders">
-    <h3>处置订单</h3>
-    <p class="subtitle">管理进行中的处置订单，更新处置进度</p>
+  <div class="my-orders page-container">
+    <PageHeader title="处置订单" description="管理处置订单和运输状态" />
 
     <el-card style="margin-top:16px">
       <el-radio-group v-model="statusFilter" @change="loadData" style="margin-bottom:16px">
@@ -14,7 +13,9 @@
         <el-radio-button :value="6">已取消</el-radio-button>
       </el-radio-group>
 
-      <el-table :data="tableData" stripe v-loading="loading">
+      <SkeletonTable v-if="loading" :rows="5" />
+      <template v-else>
+      <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="140" />
         <el-table-column prop="producerName" label="产生企业" min-width="160" />
         <el-table-column prop="quantity" label="处置量(吨)" width="100" align="center" />
@@ -44,6 +45,8 @@
         </el-table-column>
       </el-table>
 
+      <EmptyState v-if="tableData.length === 0" description="暂无处置订单" />
+
       <div class="pagination-wrap" v-if="total > 0">
         <el-pagination
           v-model:current-page="page"
@@ -53,6 +56,7 @@
           @change="loadData"
         />
       </div>
+      </template>
     </el-card>
 
     <!-- 更新进度弹窗 -->
@@ -85,6 +89,9 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getOrderList, updateProgress, cancelOrder } from '../../api/disposer'
 import { getUserInfo } from '../../utils/auth'
+import PageHeader from '@/components/PageHeader.vue'
+import SkeletonTable from '@/components/SkeletonTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
 
 const userInfo = computed(() => getUserInfo())
 const loading = ref(false)

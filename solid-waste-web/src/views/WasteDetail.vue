@@ -1,14 +1,6 @@
 <template>
-  <div class="waste-detail-page">
-    <header class="header">
-      <div class="header-inner">
-        <router-link to="/" class="logo">京津冀典型固废综合管理系统</router-link>
-        <nav class="nav">
-          <router-link to="/">首页</router-link>
-          <router-link to="/waste-list">固废市场</router-link>
-        </nav>
-      </div>
-    </header>
+  <div class="waste-detail-page page-container">
+    <PageHeader :title="detail?.wasteName || '固废详情'" description="固废信息详细内容" />
 
     <div class="detail-container" v-loading="loading">
       <el-breadcrumb separator="/" style="margin-bottom:20px">
@@ -66,6 +58,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getWasteDetail } from '../api/public'
+import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
 const loading = ref(false)
