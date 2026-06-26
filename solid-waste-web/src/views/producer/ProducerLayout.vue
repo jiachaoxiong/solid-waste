@@ -1,54 +1,68 @@
 <template>
-  <el-container class="layout-container">
-    <!-- 侧边栏 -->
-    <el-aside width="220px" class="sidebar">
+  <el-container class="dashboard-layout">
+    <!-- 可折叠侧边栏 -->
+    <el-aside :width="sidebarWidth" class="sidebar">
       <div class="logo-area">
-        <h2>产生企业端</h2>
+        <span v-if="!appStore.sidebarCollapsed" class="logo-text">🌿 产生企业端</span>
+        <span v-else class="logo-icon">🌿</span>
       </div>
       <el-menu
         :default-active="activeMenu"
+        :collapse="appStore.sidebarCollapsed"
         router
-        background-color="#304156"
-        text-color="#bfcbd9"
-        active-text-color="#409EFF"
+        background-color="var(--sidebar-bg)"
+        text-color="var(--sidebar-text)"
+        active-text-color="var(--sidebar-active-text)"
+        class="sidebar-menu"
       >
         <el-menu-item index="/producer/dashboard">
           <el-icon><DataAnalysis /></el-icon>
-          <span>工作台</span>
+          <template #title>工作台</template>
         </el-menu-item>
         <el-menu-item index="/producer/enterprise">
           <el-icon><OfficeBuilding /></el-icon>
-          <span>企业信息</span>
+          <template #title>企业信息</template>
         </el-menu-item>
         <el-menu-item index="/producer/waste">
           <el-icon><Folder /></el-icon>
-          <span>我的固废</span>
+          <template #title>我的固废</template>
         </el-menu-item>
         <el-menu-item index="/producer/waste/publish">
           <el-icon><Plus /></el-icon>
-          <span>发布固废</span>
+          <template #title>发布固废</template>
         </el-menu-item>
         <el-menu-item index="/producer/orders">
           <el-icon><Document /></el-icon>
-          <span>订单管理</span>
+          <template #title>订单管理</template>
         </el-menu-item>
       </el-menu>
+      <!-- 折叠按钮 -->
+      <div class="collapse-btn" @click="appStore.toggleSidebar()">
+        <el-icon :size="18">
+          <Fold v-if="!appStore.sidebarCollapsed" />
+          <Expand v-else />
+        </el-icon>
+      </div>
     </el-aside>
 
-    <!-- 主内容 -->
+    <!-- 主内容区 -->
     <el-container>
       <el-header class="topbar">
         <div class="topbar-left">
-          <span>京津冀典型固废综合管理系统</span>
+          <AppBreadcrumb />
         </div>
         <div class="topbar-right">
-          <span class="user-name">{{ userInfo?.username || '用户' }}</span>
-          <el-dropdown @command="handleCmd">
-            <el-icon style="cursor:pointer;margin-left:8px"><Setting /></el-icon>
+          <AppNotification />
+          <ThemeToggle />
+          <el-dropdown @command="handleCmd" trigger="click">
+            <span class="user-avatar">
+              <el-icon><UserFilled /></el-icon>
+              <span class="user-name">{{ authStore.userInfo?.username || '用户' }}</span>
+            </span>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="portal">返回前台</el-dropdown-item>
-                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -61,24 +75,30 @@
     </el-container>
   </el-container>
 
-  <!-- AI 智能客服 -->
   <AiChatWidget />
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getUserInfo, logout } from '../../utils/auth'
-import AiChatWidget from '../components/AiChatWidget.vue'
+import { useAuthStore } from '@/stores/useAuthStore'
+import { useAppStore } from '@/stores/useAppStore'
+import AppBreadcrumb from '@/components/AppBreadcrumb.vue'
+import AppNotification from '@/components/AppNotification.vue'
+import ThemeToggle from '@/components/ThemeToggle.vue'
+import AiChatWidget from '@/views/components/AiChatWidget.vue'
 
 const route = useRoute()
 const router = useRouter()
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
+const appStore = useAppStore()
+
 const activeMenu = computed(() => route.path)
+const sidebarWidth = computed(() => appStore.sidebarCollapsed ? '64px' : '220px')
 
 function handleCmd(command) {
   if (command === 'logout') {
-    logout()
+    authStore.logout()
   } else if (command === 'portal') {
     router.push('/')
   }
@@ -86,14 +106,64 @@ function handleCmd(command) {
 </script>
 
 <style scoped>
-.layout-container { height: 100vh; }
-.sidebar { background-color: #304156; overflow-y: auto; }
-.logo-area { height: 60px; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid rgba(255,255,255,0.1); }
-.logo-area h2 { font-size: 16px; color: #fff; }
-.el-menu { border-right: none; }
-.topbar { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.08); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; height: 60px; }
-.topbar-left { font-size: 16px; font-weight: 600; color: #303133; }
-.topbar-right { display: flex; align-items: center; color: #606266; }
-.user-name { margin-right: 8px; }
-.main-content { background: #f5f7fa; padding: 24px; overflow-y: auto; }
+.dashboard-layout { height: 100vh; }
+.sidebar {
+  background-color: var(--sidebar-bg);
+  overflow-y: auto;
+  transition: width 0.3s ease;
+  display: flex;
+  flex-direction: column;
+}
+.logo-area {
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.logo-text { font-size: 15px; color: #fff; font-weight: 600; }
+.logo-icon { font-size: 22px; }
+.sidebar-menu { border-right: none; flex: 1; }
+.sidebar-menu .el-menu-item.is-active {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  border-left: 3px solid var(--color-primary);
+}
+.collapse-btn {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--sidebar-text);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 0.15s ease;
+}
+.collapse-btn:hover { background: var(--sidebar-hover); }
+
+.topbar {
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  height: 56px;
+}
+.topbar-left { display: flex; align-items: center; }
+.topbar-right { display: flex; align-items: center; gap: 8px; }
+.user-avatar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text-regular);
+  font-size: 14px;
+}
+.user-avatar:hover { color: var(--color-primary); }
+
+.main-content {
+  background: var(--page-bg);
+  padding: 24px;
+  overflow-y: auto;
+}
 </style>
