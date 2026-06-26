@@ -1,45 +1,25 @@
 <template>
-  <router-view />
+  <!-- 路由过渡动画 -->
+  <router-view v-slot="{ Component, route }">
+    <transition name="fade-slide" mode="out-in">
+      <component :is="Component" :key="route.path" />
+    </transition>
+  </router-view>
 </template>
 
 <script setup>
-// 京津冀典型固废综合管理系统 根组件
-</script>
+/**
+ * 京津冀典型固废综合管理系统 — 根组件
+ * 职责：提供路由出口 + 过渡动画
+ * 暗色模式初始化由 useAppStore 在创建时自动完成
+ */
+import { onMounted } from 'vue'
+import { useAppStore } from './stores/useAppStore'
 
-<style>
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
-body {
-  font-family: 'Microsoft YaHei', 'Helvetica Neue', sans-serif;
-  background-color: #f5f7fa;
-  color: #333;
-}
-a {
-  text-decoration: none;
-  color: inherit;
-}
-/* 表格全局美化 */
-.el-table {
-  --el-table-border-color: #ebeef5;
-}
-.el-table th.el-table__cell {
-  background-color: #f5f7fa;
-  color: #606266;
-  font-weight: 600;
-  height: 48px;
-}
-.el-table td.el-table__cell {
-  height: 48px;
-}
-.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
-  background-color: #fafafa;
-}
-/* 卡片圆角统一 */
-.el-card {
-  border-radius: 8px;
-  border: 1px solid #ebeef5;
-}
-</style>
+const appStore = useAppStore()
+
+onMounted(() => {
+  // 确保主题在挂载时已应用
+  appStore.applyTheme(appStore.theme)
+})
+</script>

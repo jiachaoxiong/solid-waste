@@ -7,9 +7,14 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 
+// 全局样式（顺序重要：tokens → element-plus 已引入 → dark → global）
+import './styles/tokens.css'
+import './styles/dark.css'
+import './styles/global.css'
+
 const app = createApp(App)
 
-// 注册所有Element Plus图标
+// 注册所有 Element Plus 图标
 for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
   app.component(key, component)
 }
