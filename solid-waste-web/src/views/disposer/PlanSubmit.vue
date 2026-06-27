@@ -61,12 +61,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { submitPlan } from '../../api/disposer'
 import { getWasteDetail } from '../../api/public'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
 const router = useRouter()
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const formRef = ref(null)
 const submitting = ref(false)
 const wasteInfo = ref(null)
@@ -105,7 +105,7 @@ async function handleSubmit() {
   if (!valid) return
   submitting.value = true
   try {
-    await submitPlan(userInfo.value?.userId, form)
+    await submitPlan(authStore.userInfo?.userId, form)
     ElMessage.success('处置方案提交成功，等待产生企业确认')
     router.push('/disposer/plans')
   } catch (e) { /* ignore */ }

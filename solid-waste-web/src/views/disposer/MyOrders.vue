@@ -85,15 +85,15 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getOrderList, updateProgress, cancelOrder } from '../../api/disposer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const loading = ref(false)
 const updating = ref(false)
 const tableData = ref([])
@@ -113,7 +113,7 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await getOrderList(userInfo.value?.userId, statusFilter.value || undefined, page.value, size.value)
+    const res = await getOrderList(authStore.userInfo?.userId, statusFilter.value || undefined, page.value, size.value)
     tableData.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch (e) { /* ignore */ }
@@ -131,7 +131,7 @@ function openProgress(row) {
 async function doUpdateProgress() {
   updating.value = true
   try {
-    await updateProgress(currentRow.value.id, progressStatus.value, userInfo.value?.userId)
+    await updateProgress(currentRow.value.id, progressStatus.value, authStore.userInfo?.userId)
     ElMessage.success('进度已更新')
     progressVisible.value = false
     loadData()
@@ -142,7 +142,7 @@ async function doUpdateProgress() {
 async function handleCancel(row) {
   try {
     await ElMessageBox.confirm('确认取消该订单？此操作不可撤销', '警告', { type: 'warning' })
-    await cancelOrder(row.id, userInfo.value?.userId)
+    await cancelOrder(row.id, authStore.userInfo?.userId)
     ElMessage.success('订单已取消')
     loadData()
   } catch (e) { /* cancelled */ }

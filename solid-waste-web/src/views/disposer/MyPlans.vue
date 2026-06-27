@@ -67,14 +67,14 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { getOrderList } from '../../api/disposer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const loading = ref(false)
 const tableData = ref([])
 const page = ref(1)
@@ -90,7 +90,7 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await getOrderList(userInfo.value?.userId, statusFilter.value || undefined, page.value, size.value)
+    const res = await getOrderList(authStore.userInfo?.userId, statusFilter.value || undefined, page.value, size.value)
     tableData.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch (e) { /* ignore */ }

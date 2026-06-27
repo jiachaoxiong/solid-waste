@@ -75,15 +75,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { publishWaste } from '../../api/producer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const formRef = ref(null)
 const submitting = ref(false)
 
@@ -118,7 +118,7 @@ async function handlePublish() {
   if (!valid) return
   submitting.value = true
   try {
-    await publishWaste(userInfo.value?.enterpriseId, form)
+    await publishWaste(authStore.userInfo?.enterpriseId, form)
     ElMessage.success('固废信息发布成功')
     router.push('/producer/waste')
   } catch (e) { /* ignore */ }

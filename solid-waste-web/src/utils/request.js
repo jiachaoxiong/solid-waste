@@ -6,7 +6,17 @@ const request = axios.create({
   timeout: 15000
 })
 
-// 请求拦截器 —— 添加Token
+/**
+ * 请求拦截器 —— 添加 JWT Token
+ *
+ * ⚠️ 安全提示：
+ * 当前 Token 存储在 localStorage，存在 XSS 窃取风险。
+ * 生产环境建议改用 httpOnly Cookie（需后端配合）或使用短期 Token + 刷新机制。
+ * 开发阶段请确保：
+ *   1. 不执行不可信的第三方脚本
+ *   2. CSP 头配置正确
+ *   3. 不将 token 暴露在 URL 参数中
+ */
 request.interceptors.request.use(
   config => {
     const token = localStorage.getItem('token')

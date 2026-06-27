@@ -70,6 +70,9 @@
 <script setup>
 import { ref, nextTick } from 'vue'
 import { aiChat } from '../../api/ai'
+import { useAuthStore } from '@/stores/useAuthStore'
+
+const authStore = useAuthStore()
 
 const isOpen = ref(false)
 const loading = ref(false)
@@ -110,7 +113,7 @@ async function sendMessage() {
     const res = await aiChat({
       question: text,
       sessionId: sessionId.value
-    })
+    }, authStore.userInfo?.userId || 0)
 
     messages.value.push({
       role: 'assistant',

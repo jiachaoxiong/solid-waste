@@ -54,15 +54,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProducts, addProduct, updateProduct, deleteProduct } from '../../api/disposer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const loading = ref(false)
 const saving = ref(false)
 const tableData = ref([])
@@ -75,7 +75,7 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await getProducts(userInfo.value?.userId)
+    const res = await getProducts(authStore.userInfo?.userId)
     tableData.value = res.data || []
   } catch (e) { /* ignore */ }
   finally { loading.value = false }
@@ -100,7 +100,7 @@ async function handleSave() {
       await updateProduct(prodForm.id, prodForm)
       ElMessage.success('修改成功')
     } else {
-      await addProduct(userInfo.value?.userId, prodForm)
+      await addProduct(authStore.userInfo?.userId, prodForm)
       ElMessage.success('添加成功')
     }
     dialogVisible.value = false

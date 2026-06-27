@@ -97,7 +97,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../utils/request'
+import { getEnterpriseAuditList, approveEnterprise, rejectEnterprise } from '@/api/admin'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -122,12 +122,10 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await request.get('/admin/enterprise/list', {
-      params: {
-        auditStatus: statusFilter.value !== '' ? statusFilter.value : undefined,
-        page: page.value,
-        size: size.value
-      }
+    const res = await getEnterpriseAuditList({
+      auditStatus: statusFilter.value !== '' ? statusFilter.value : undefined,
+      page: page.value,
+      size: size.value
     })
     tableData.value = res.data?.records || []
     total.value = res.data?.total || 0
@@ -143,7 +141,7 @@ function showDetail(row) {
 async function handleApprove(row) {
   try {
     await ElMessageBox.confirm('确认通过该企业审核？', '提示', { type: 'info' })
-    await request.put(`/admin/enterprise/${row.id}/approve`)
+    await approveEnterprise(row.id)
     ElMessage.success('已通过审核')
     loadData()
   } catch (e) { /* cancelled */ }
@@ -162,9 +160,7 @@ async function doReject() {
   }
   rejecting.value = true
   try {
-    await request.put(`/admin/enterprise/${rejectTarget.value.id}/reject`, null, {
-      params: { reason: rejectReason.value }
-    })
+    await rejectEnterprise(rejectTarget.value.id, rejectReason.value)
     ElMessage.success('已驳回')
     rejectVisible.value = false
     loadData()

@@ -68,15 +68,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getMyWaste, updateWaste, offlineWaste } from '../../api/producer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const loading = ref(false)
 const updating = ref(false)
 const tableData = ref([])
@@ -92,7 +92,7 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await getMyWaste(userInfo.value?.enterpriseId, page.value, size.value)
+    const res = await getMyWaste(authStore.userInfo?.enterpriseId, page.value, size.value)
     tableData.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch (e) { /* ignore */ }

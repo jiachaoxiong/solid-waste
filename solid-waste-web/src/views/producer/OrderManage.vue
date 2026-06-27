@@ -87,16 +87,16 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { confirmOrder, completeOrder } from '../../api/producer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import request from '../../utils/request'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const loading = ref(false)
 const completing = ref(false)
 const tableData = ref([])
@@ -122,7 +122,7 @@ async function loadData() {
   try {
     const res = await request.get('/producer/order/list', {
       params: {
-        producerId: userInfo.value?.enterpriseId,
+        producerId: authStore.userInfo?.enterpriseId,
         status: statusFilter.value || undefined,
         page: page.value,
         size: size.value
@@ -137,7 +137,7 @@ async function loadData() {
 async function handleConfirm(row) {
   try {
     await ElMessageBox.confirm('确认接受该处置方案？', '确认', { type: 'info' })
-    await confirmOrder(row.id, userInfo.value?.enterpriseId)
+    await confirmOrder(row.id, authStore.userInfo?.enterpriseId)
     ElMessage.success('已确认方案')
     loadData()
   } catch (e) { /* cancelled */ }
@@ -153,7 +153,7 @@ function handleComplete(row) {
 async function doComplete() {
   completing.value = true
   try {
-    await completeOrder(currentRow.value.id, userInfo.value?.enterpriseId, rating.value, remark.value)
+    await completeOrder(currentRow.value.id, authStore.userInfo?.enterpriseId, rating.value, remark.value)
     ElMessage.success('订单已完成')
     rateVisible.value = false
     loadData()

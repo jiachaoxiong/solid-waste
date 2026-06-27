@@ -1,9 +1,12 @@
 import request from '../utils/request'
 
-/** AI 智能客服对话 */
-export function aiChat(data) {
+/**
+ * AI 智能客服对话
+ * userId 由调用方从 useAuthStore 获取后传入
+ */
+export function aiChat(data, userId = 0) {
   return request.post('/public/ai/chat', data, {
-    params: { userId: getUserId() }
+    params: { userId }
   })
 }
 
@@ -39,14 +42,4 @@ export function getDocumentList(kbId) {
 /** 删除文档 */
 export function deleteDocument(docId) {
   return request.delete(`/admin/knowledge-base/document/${docId}`)
-}
-
-/** 从 localStorage 获取当前用户ID */
-function getUserId() {
-  try {
-    const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}')
-    return userInfo.id || 0
-  } catch {
-    return 0
-  }
 }

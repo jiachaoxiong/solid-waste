@@ -4,6 +4,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { aiChat } from '@/api/ai'
+import { useAuthStore } from '@/stores/useAuthStore'
 
 export const useChatStore = defineStore('chat', () => {
   const messages = ref([])
@@ -32,7 +33,8 @@ export const useChatStore = defineStore('chat', () => {
     messages.value.push({ role: 'user', content: text })
     loading.value = true
     try {
-      const res = await aiChat({ question: text, sessionId: sessionId.value })
+      const authStore = useAuthStore()
+      const res = await aiChat({ question: text, sessionId: sessionId.value }, authStore.userInfo?.userId || 0)
       messages.value.push({
         role: 'assistant',
         content: res.data?.answer || '抱歉，我没有理解你的问题。',

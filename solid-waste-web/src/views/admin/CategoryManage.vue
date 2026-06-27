@@ -75,8 +75,8 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import request from '../../utils/request'
-import { getCategories } from '../../api/public'
+import { getCategoryList, addCategory, updateCategory, deleteCategory } from '@/api/admin'
+import { getCategories } from '@/api/public'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -96,7 +96,7 @@ async function loadData() {
   loading.value = true
   try {
     const [listRes, treeRes] = await Promise.all([
-      request.get('/admin/category/list'),
+      getCategoryList(),
       getCategories()
     ])
     tableData.value = listRes.data || []
@@ -121,10 +121,10 @@ async function handleSave() {
   saving.value = true
   try {
     if (isEdit.value) {
-      await request.put(`/admin/category/${catForm.id}`, catForm)
+      await updateCategory(catForm.id, catForm)
       ElMessage.success('修改成功')
     } else {
-      await request.post('/admin/category', catForm)
+      await addCategory(catForm)
       ElMessage.success('添加成功')
     }
     dialogVisible.value = false
@@ -136,7 +136,7 @@ async function handleSave() {
 async function handleDelete(row) {
   try {
     await ElMessageBox.confirm('确认删除该分类？若存在子分类将一并删除', '警告', { type: 'warning' })
-    await request.delete(`/admin/category/${row.id}`)
+    await deleteCategory(row.id)
     ElMessage.success('已删除')
     loadData()
   } catch (e) { /* cancelled */ }

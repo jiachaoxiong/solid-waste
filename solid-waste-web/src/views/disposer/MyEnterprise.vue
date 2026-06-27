@@ -79,13 +79,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getEnterpriseInfo, updateEnterprise } from '../../api/disposer'
-import { getUserInfo } from '../../utils/auth'
+import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 
-const userInfo = computed(() => getUserInfo())
+const authStore = useAuthStore()
 const formRef = ref(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -108,7 +108,7 @@ onMounted(() => { loadData() })
 async function loadData() {
   loading.value = true
   try {
-    const res = await getEnterpriseInfo(userInfo.value?.userId)
+    const res = await getEnterpriseInfo(authStore.userInfo?.userId)
     if (res.data) {
       Object.assign(form, {
         ...res.data,
@@ -130,7 +130,7 @@ async function handleSave() {
       disposalMethod: form.disposalMethod.join(','),
       wasteTypes: form.wasteTypes.join(',')
     }
-    await updateEnterprise(userInfo.value?.userId, data)
+    await updateEnterprise(authStore.userInfo?.userId, data)
     ElMessage.success('企业信息保存成功')
   } catch (e) { /* ignore */ }
   finally { saving.value = false }

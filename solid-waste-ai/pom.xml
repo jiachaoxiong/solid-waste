@@ -4,7 +4,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
-        <groupId>com.gkzy</groupId>
+        <groupId>com.solidwaste</groupId>
         <artifactId>solid-waste</artifactId>
         <version>1.0.0</version>
     </parent>
@@ -15,7 +15,7 @@
     <dependencies>
         <!-- 依赖 common 模块（Result、BaseEntity等） -->
         <dependency>
-            <groupId>com.gkzy</groupId>
+            <groupId>com.solidwaste</groupId>
             <artifactId>solid-waste-common</artifactId>
             <version>${project.version}</version>
         </dependency>
@@ -24,32 +24,25 @@
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
         </dependency>
-        <!-- OkHttp（用于调用 DeepSeek HTTP API） -->
+        <!-- Spring AI: OpenAI 兼容接口（同时用于 DeepSeek Chat + 通义千问 Embedding） -->
         <dependency>
-            <groupId>com.squareup.okhttp3</groupId>
-            <artifactId>okhttp</artifactId>
-            <version>4.12.0</version>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-openai-spring-boot-starter</artifactId>
         </dependency>
-        <!-- Jackson（JSON处理） -->
+        <!-- Spring AI: Redis 向量存储（Docker Redis Stack，端口 16379） -->
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-redis-store-spring-boot-starter</artifactId>
         </dependency>
-        <!-- Redis（需支持向量搜索的 Redis Stack） -->
+        <!-- Spring AI: Tika 文档解析（支持 PDF/Word/TXT 等） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-tika-document-reader</artifactId>
+        </dependency>
+        <!-- Spring Boot Redis（Redis Stack 依赖此模块） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
-        </dependency>
-        <!-- Apache Tika（文档解析：支持 PDF、Word、TXT） -->
-        <dependency>
-            <groupId>org.apache.tika</groupId>
-            <artifactId>tika-core</artifactId>
-            <version>2.9.2</version>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.tika</groupId>
-            <artifactId>tika-parsers-standard-package</artifactId>
-            <version>2.9.2</version>
         </dependency>
     </dependencies>
 </project>
