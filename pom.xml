@@ -32,6 +32,8 @@
         <jwt.version>0.12.3</jwt.version>
         <knife4j.version>4.4.0</knife4j.version>
         <spring-ai.version>1.1.6</spring-ai.version>
+        <!-- springdoc：knife4j 4.4.0 自带 2.3.0，与 Spring Framework 6.2 不兼容（详见 dependencyManagement 注释） -->
+        <springdoc.version>2.8.17</springdoc.version>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -88,6 +90,26 @@
                 <groupId>com.github.xiaoymin</groupId>
                 <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
                 <version>${knife4j.version}</version>
+            </dependency>
+            <!-- springdoc：覆盖 knife4j 4.4.0 传递进来的 2.3.0。
+                 2.3.0 会调用 Spring Framework 6.2 已移除的 ControllerAdviceBean(Object) 构造函数，
+                 在存在 @RestControllerAdvice（本项目的 GlobalExceptionHandler）时扫描接口会抛
+                 NoSuchMethodError，导致 GET /v3/api-docs 返回 500、Knife4j UI 无接口可显示。
+                 该缺陷自 Boot 3.4 / Spring 6.2 起即存在，与本次 Boot 升级无关；2.8.x 为 Boot 3.5 对应兼容线。 -->
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-common</artifactId>
+                <version>${springdoc.version}</version>
             </dependency>
             <!-- Spring AI BOM -->
             <dependency>
