@@ -55,16 +55,31 @@
 </template>
 
 <script setup>
+/**
+ * 固废详情页面 —— 展示固废的详细信息
+ *
+ * 页面内容：
+ * - 面包屑导航：首页 > 固废市场 > 固废详情
+ * - 固废基本信息：名称、分类、数量、危害等级、产生企业、存放地址等
+ * - 产生企业信息卡片：企业名称、信用代码、地址、电话
+ */
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getWasteDetail } from '../api/public'
 import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
+
+/** 页面加载状态 */
 const loading = ref(false)
+
+/** 固废详情数据 */
 const detail = ref(null)
 
-/** 危害等级标签颜色 */
+/**
+ * 危害等级对应的 Element Plus Tag 类型
+ * 高危险(3) → danger 红色, 中危(2) → warning 橙色, 普通(1) → info 灰色
+ */
 const hazardTagType = computed(() => {
   const level = detail.value?.hazardLevel
   if (level === 3) return 'danger'
@@ -72,12 +87,17 @@ const hazardTagType = computed(() => {
   return 'info'
 })
 
-/** 危害等级文本映射 */
+/**
+ * 危害等级数字转中文文本
+ * @param {number} level 危害等级 1-3
+ * @returns {string} 中文危害等级描述
+ */
 function hazardText(level) {
   const map = { 1: '普通', 2: '中危', 3: '高危' }
   return map[level] || '普通'
 }
 
+/** 挂载时根据路由参数 id 加载固废详情 */
 onMounted(async () => {
   loading.value = true
   try {

@@ -1,4 +1,14 @@
-/* 暗色模式 — 通过 [data-theme="dark"] 选择器覆盖 */
+/**
+ * 暗色模式样式 —— 通过 [data-theme="dark"] 选择器覆盖设计 Token
+ *
+ * 触发方式：useAppStore.applyTheme('dark') 给 <html> 添加 data-theme="dark"
+ *
+ * 覆盖范围：
+ * - 背景色（page-bg / sidebar-bg）
+ * - 文字色（text-primary / text-regular / text-secondary）
+ * - 阴影色（深色背景下需要更重的阴影）
+ * - Element Plus CSS 变量（表格、卡片、输入框等组件适配暗色）
+ */
 
 [data-theme="dark"] {
   /* 背景色反转 */

@@ -1,3 +1,13 @@
+/**
+ * Axios 请求封装 —— 统一 HTTP 客户端
+ *
+ * 职责：
+ * 1. 设置 baseURL 和超时时间
+ * 2. 请求拦截器：自动附加 JWT Token 到 Authorization 头
+ * 3. 响应拦截器：统一处理业务错误码和 HTTP 错误（401 自动跳转登录）
+ *
+ * 所有 API 模块通过此实例发起请求，无需各自配置拦截器
+ */
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 

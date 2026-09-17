@@ -1,3 +1,6 @@
+/**
+ * 管理后台 API 模块 —— 企业审核、分类管理
+ */
 import request from '../utils/request'
 
 /** 企业审核列表（合并产生/处置企业） */

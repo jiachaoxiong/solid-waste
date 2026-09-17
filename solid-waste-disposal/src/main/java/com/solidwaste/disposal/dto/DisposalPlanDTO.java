@@ -8,6 +8,12 @@ import java.math.BigDecimal;
 
 /**
  * 处置方案提交DTO
+ * <p>
+ * 处置企业针对某个固废信息提交处置方案时的请求体。
+ * 包含处置方式、详细方案内容、报价和约定处置量等信息。
+ * 提交后将生成一条处置订单，初始状态为「待确认」。
+ *
+ * @author solid-waste
  */
 @Data
 public class DisposalPlanDTO {

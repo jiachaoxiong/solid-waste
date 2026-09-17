@@ -73,14 +73,30 @@
 </template>
 
 <script setup>
+/**
+ * 运输路线页面 —— 展示固废运输路线信息
+ *
+ * 内容：
+ * - 路线概览：总距离、预计耗时、预估成本、碳排放估算
+ * - 起终点信息：地址、经纬度
+ * - 路线节点时间线
+ *
+ * 数据来源：calculateRouteByOrder() + getOrderDetail()，并行请求
+ */
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { calculateRouteByOrder, getOrderDetail } from '../../api/disposer'
 import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
+
+/** 页面加载状态 */
 const loading = ref(false)
+
+/** 路线数据 */
 const routeData = ref(null)
+
+/** 关联订单信息 */
 const orderInfo = ref(null)
 
 onMounted(async () => {

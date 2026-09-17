@@ -8,7 +8,16 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 /**
- * 产生企业端的订单管理
+ * 产生企业端的订单管理控制器
+ * <p>
+ * 产生企业通过此控制器管理来自处置企业的处置方案：
+ * <ul>
+ *   <li>查看收到的处置方案（订单列表）</li>
+ *   <li>确认处置方案（接受报价）</li>
+ *   <li>确认处置完成并评价</li>
+ * </ul>
+ *
+ * @author solid-waste
  */
 @RestController
 @RequestMapping("/api/producer/order")
@@ -17,7 +26,17 @@ public class ProducerOrderController {
 
     private final DisposalService disposalService;
 
-    /** 查询产生企业的订单列表 */
+    /**
+     * 查询产生企业的订单列表
+     * <p>
+     * 产生企业查看所有处置企业提交的处置方案，支持按状态筛选。
+     *
+     * @param producerId 产生企业ID
+     * @param status     订单状态筛选（可选），null表示全部
+     * @param page       当前页码，默认第1页
+     * @param size       每页大小，默认10条
+     * @return 分页结果，订单VO包含处置企业名称和固废名称
+     */
     @GetMapping("/list")
     public Result<PageResult<DisposalOrderVO>> orderList(
             @RequestParam Long producerId,
@@ -27,14 +46,33 @@ public class ProducerOrderController {
         return Result.ok(disposalService.queryProducerOrders(producerId, status, page, size));
     }
 
-    /** 确认处置方案 */
+    /**
+     * 产生企业确认处置方案
+     * <p>
+     * 只有「待确认」状态的订单可以确认。确认后订单状态变为「已确认」。
+     *
+     * @param orderId    订单ID（路径参数）
+     * @param producerId 产生企业ID（用于权限校验）
+     * @return 操作结果
+     */
     @PutMapping("/{orderId}/confirm")
     public Result<Void> confirm(@PathVariable Long orderId, @RequestParam Long producerId) {
         disposalService.confirmOrder(orderId, producerId);
         return Result.ok("订单已确认", null);
     }
 
-    /** 确认完成并评价 */
+    /**
+     * 产生企业确认处置完成并评价
+     * <p>
+     * 处置完成后由产生企业确认，可附加评分(1-5星)和评价备注。
+     * 确认后订单状态变为「已完成」，关联固废状态变为「已处置」。
+     *
+     * @param orderId    订单ID（路径参数）
+     * @param producerId 产生企业ID（用于权限校验）
+     * @param rating     评分（可选），1-5星
+     * @param remark     评价备注（可选）
+     * @return 操作结果
+     */
     @PutMapping("/{orderId}/complete")
     public Result<Void> complete(
             @PathVariable Long orderId,

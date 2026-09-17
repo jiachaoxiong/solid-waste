@@ -1,8 +1,10 @@
 package com.solidwaste.ai.config;
 
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.advisor.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.DocumentTransformer;
+import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.openai.OpenAiEmbeddingModel;
@@ -41,7 +43,10 @@ public class AiConfig {
      */
     @Bean
     public OpenAiApi qwenEmbeddingApi() {
-        return new OpenAiApi(qwenBaseUrl, qwenApiKey);
+        return OpenAiApi.builder()
+                .baseUrl(qwenBaseUrl)
+                .apiKey(qwenApiKey)
+                .build();
     }
 
     /**
@@ -50,7 +55,7 @@ public class AiConfig {
     @Bean
     public EmbeddingModel embeddingModel(OpenAiApi qwenEmbeddingApi) {
         return new OpenAiEmbeddingModel(qwenEmbeddingApi,
-                org.springframework.ai.document.MetadataMode.EMBED,
+                MetadataMode.EMBED,
                 OpenAiEmbeddingOptions.builder()
                         .model(qwenModel)
                         .build());
@@ -82,7 +87,13 @@ public class AiConfig {
      */
     @Bean
     public DocumentTransformer textSplitter() {
-        return new TokenTextSplitter(500, 100, 10, 10000, true);
+        return TokenTextSplitter.builder()
+                .withChunkSize(500)
+                .withMinChunkSizeChars(100)
+                .withMinChunkLengthToEmbed(10)
+                .withMaxNumChunks(10000)
+                .withKeepSeparator(true)
+                .build();
     }
 
     /**
@@ -90,10 +101,12 @@ public class AiConfig {
      * ChatModel 由 Spring AI 自动注入（DeepSeek OpenAiChatModel）
      */
     @Bean
-    public ChatClient chatClient(org.springframework.ai.chat.model.ChatModel chatModel, VectorStore vectorStore) {
+    public ChatClient chatClient(ChatModel chatModel, VectorStore vectorStore) {
         return ChatClient.builder(chatModel)
                 .defaultAdvisors(
-                        new QuestionAnswerAdvisor(vectorStore, SearchRequest.builder().topK(3).build())
+                        QuestionAnswerAdvisor.builder(vectorStore)
+                                .searchRequest(SearchRequest.builder().topK(3).build())
+                                .build()
                 )
                 .build();
     }

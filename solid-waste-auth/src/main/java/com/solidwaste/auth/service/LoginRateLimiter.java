@@ -82,9 +82,15 @@ public class LoginRateLimiter {
         attempts.remove(key);
     }
 
-    /** 失败尝试记录 */
+    /**
+     * 失败尝试记录 —— 记录某个 key 的失败次数和首次失败时间
+     * <p>
+     * 线程安全：仅在 ConcurrentHashMap 的 computeIfAbsent 中创建，通过 volatile 语义保证可见性
+     */
     private static class AttemptRecord {
+        /** 失败次数 */
         int failCount;
+        /** 首次失败时间戳（Unix 秒） */
         long firstFailTime;
 
         AttemptRecord(int failCount, long firstFailTime) {

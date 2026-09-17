@@ -1,0 +1,487 @@
+package com.solidwaste.waste.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.PageResult;
+import com.solidwaste.enterprise.entity.ProducerEnterprise;
+import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.waste.dto.WasteDetailVO;
+import com.solidwaste.waste.dto.WastePublishDTO;
+import com.solidwaste.waste.dto.WasteQueryDTO;
+import com.solidwaste.waste.entity.WasteCategory;
+import com.solidwaste.waste.entity.WasteInfo;
+import com.solidwaste.waste.mapper.WasteCategoryMapper;
+import com.solidwaste.waste.mapper.WasteInfoMapper;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+/**
+ * WasteServiceImpl 单元测试
+ * <p>
+ * 测试固废信息服务实现类的核心业务逻辑，包括固废的发布、修改、下架和查询。
+ * 使用 Mockito 模拟 Mapper 层依赖，验证方法调用、参数传递和异常处理。
+ *
+ * @author solid-waste
+ */
+@ExtendWith(MockitoExtension.class)
+@DisplayName("固废信息服务实现 - 单元测试")
+class WasteServiceImplTest {
+
+    @Mock
+    private WasteInfoMapper wasteInfoMapper;
+
+    @Mock
+    private WasteCategoryMapper categoryMapper;
+
+    @Mock
+    private ProducerEnterpriseMapper producerEnterpriseMapper;
+
+    @InjectMocks
+    private WasteServiceImpl wasteService;
+
+    // ==================== 发布固废测试 ====================
+
+    @Nested
+    @DisplayName("发布固废信息 - publish")
+    class PublishTests {
+
+        @Test
+        @DisplayName("应该成功发布固废信息并设置初始状态为待处置")
+        void shouldPublishWasteSuccessfully() {
+            // Given：准备发布数据
+            Long producerId = 1L;
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("建筑渣土");
+            dto.setQuantity(new BigDecimal("50.5"));
+            dto.setUnit("吨");
+            dto.setStorageAddress("北京市朝阳区某工地");
+            dto.setHazardLevel(1);
+
+            when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
+
+            // When：执行发布操作
+            wasteService.publish(producerId, dto);
+
+            // Then：验证 insert 被调用，且参数正确
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).insert(captor.capture());
+            WasteInfo saved = captor.getValue();
+
+            assertThat(saved.getProducerId()).isEqualTo(producerId);
+            assertThat(saved.getWasteName()).isEqualTo("建筑渣土");
+            assertThat(saved.getQuantity()).isEqualTo(new BigDecimal("50.5"));
+            assertThat(saved.getStatus()).isEqualTo(1); // 待处置
+            assertThat(saved.getPublishTime()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("发布时应该正确设置发布时间的当前时间戳")
+        void shouldSetPublishTimeWhenPublishing() {
+            // Given
+            Long producerId = 2L;
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("废金属");
+            dto.setQuantity(BigDecimal.ONE);
+            dto.setStorageAddress("天津滨海新区");
+
+            when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
+
+            // When
+            wasteService.publish(producerId, dto);
+
+            // Then：发布时间应接近当前时间
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).insert(captor.capture());
+            assertThat(captor.getValue().getPublishTime())
+                    .isBeforeOrEqualTo(LocalDateTime.now());
+        }
+    }
+
+    // ==================== 修改固废测试 ====================
+
+    @Nested
+    @DisplayName("修改固废信息 - update")
+    class UpdateTests {
+
+        @Test
+        @DisplayName("应该成功修改已存在的固废信息")
+        void shouldUpdateWasteSuccessfully() {
+            // Given：模拟数据库中已存在一条固废记录
+            Long wasteId = 1L;
+            WasteInfo existingWaste = new WasteInfo();
+            existingWaste.setId(wasteId);
+            existingWaste.setProducerId(1L);
+            existingWaste.setWasteName("旧名称");
+            existingWaste.setStatus(1);
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(existingWaste);
+            when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setWasteName("新名称");
+            dto.setQuantity(new BigDecimal("100"));
+
+            // When
+            wasteService.update(wasteId, dto);
+
+            // Then：验证更新操作被调用
+            verify(wasteInfoMapper).updateById(any(WasteInfo.class));
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getWasteName()).isEqualTo("新名称");
+        }
+
+        @Test
+        @DisplayName("修改不存在的固废信息时应该抛出BusinessException")
+        void shouldThrowExceptionWhenWasteNotFound() {
+            // Given：查询返回null表示不存在
+            Long wasteId = 999L;
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(null);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setWasteName("不存在");
+
+            // When & Then：应该抛出业务异常
+            assertThatThrownBy(() -> wasteService.update(wasteId, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("固废信息不存在");
+
+            // 验证未执行更新操作
+            verify(wasteInfoMapper, never()).updateById(any());
+        }
+
+        @Test
+        @DisplayName("修改时不应覆盖不可修改字段（id、producerId、createTime、status、publishTime）")
+        void shouldNotOverrideImmutableFields() {
+            // Given
+            Long wasteId = 1L;
+            LocalDateTime originalTime = LocalDateTime.of(2026, 1, 1, 10, 0);
+            WasteInfo existing = new WasteInfo();
+            existing.setId(wasteId);
+            existing.setProducerId(5L);
+            existing.setCreateTime(originalTime);
+            existing.setStatus(1);
+            existing.setPublishTime(originalTime);
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(existing);
+            when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setWasteName("改名后");
+
+            // When
+            wasteService.update(wasteId, dto);
+
+            // Then：不可变字段保持原值
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).updateById(captor.capture());
+            WasteInfo updated = captor.getValue();
+            assertThat(updated.getProducerId()).isEqualTo(5L);
+            assertThat(updated.getStatus()).isEqualTo(1);
+            assertThat(updated.getPublishTime()).isEqualTo(originalTime);
+        }
+    }
+
+    // ==================== 下架固废测试 ====================
+
+    @Nested
+    @DisplayName("下架固废信息 - offline")
+    class OfflineTests {
+
+        @Test
+        @DisplayName("应该成功下架已存在的固废，状态设为0")
+        void shouldOfflineWasteSuccessfully() {
+            // Given
+            Long wasteId = 1L;
+            WasteInfo waste = new WasteInfo();
+            waste.setId(wasteId);
+            waste.setStatus(1); // 当前为待处置
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(waste);
+            when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+
+            // When
+            wasteService.offline(wasteId);
+
+            // Then：状态应改为已下架(0)
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getStatus()).isEqualTo(0);
+        }
+
+        @Test
+        @DisplayName("下架不存在的固废时应该抛出BusinessException")
+        void shouldThrowExceptionWhenOfflineNonExistentWaste() {
+            // Given
+            Long wasteId = 999L;
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(null);
+
+            // When & Then
+            assertThatThrownBy(() -> wasteService.offline(wasteId))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("固废信息不存在");
+
+            verify(wasteInfoMapper, never()).updateById(any());
+        }
+    }
+
+    // ==================== 查询固废详情测试 ====================
+
+    @Nested
+    @DisplayName("查询固废详情 - getDetail")
+    class GetDetailTests {
+
+        @Test
+        @DisplayName("应该返回固废详情并填充关联的企业和分类信息")
+        void shouldReturnDetailWithRelatedInfo() {
+            // Given：准备固废、分类、企业数据
+            Long wasteId = 1L;
+            WasteInfo waste = new WasteInfo();
+            waste.setId(wasteId);
+            waste.setCategoryId(10L);
+            waste.setProducerId(5L);
+            waste.setWasteName("测试固废");
+            waste.setStatus(1);
+
+            WasteCategory category = new WasteCategory();
+            category.setId(10L);
+            category.setCategoryName("建筑垃圾");
+
+            ProducerEnterprise enterprise = new ProducerEnterprise();
+            enterprise.setId(5L);
+            enterprise.setEnterpriseName("北京测试建筑公司");
+            enterprise.setCity("北京");
+            enterprise.setCreditCode("91110000TEST123456");
+            enterprise.setAddress("北京市海淀区");
+            enterprise.setContactPhone("010-12345678");
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(waste);
+            when(categoryMapper.selectById(10L)).thenReturn(category);
+            when(producerEnterpriseMapper.selectById(5L)).thenReturn(enterprise);
+
+            // When
+            WasteDetailVO result = wasteService.getDetail(wasteId);
+
+            // Then
+            assertThat(result).isNotNull();
+            assertThat(result.getWasteName()).isEqualTo("测试固废");
+            assertThat(result.getCategoryName()).isEqualTo("建筑垃圾");
+            assertThat(result.getEnterpriseName()).isEqualTo("北京测试建筑公司");
+            assertThat(result.getEnterpriseCity()).isEqualTo("北京");
+            assertThat(result.getCreditCode()).isEqualTo("91110000TEST123456");
+            assertThat(result.getContactPhone()).isEqualTo("010-12345678");
+        }
+
+        @Test
+        @DisplayName("查询不存在的固废详情时应该抛出BusinessException")
+        void shouldThrowExceptionWhenDetailNotFound() {
+            // Given
+            Long wasteId = 999L;
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(null);
+
+            // When & Then
+            assertThatThrownBy(() -> wasteService.getDetail(wasteId))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("固废信息不存在");
+        }
+    }
+
+    // ==================== 产生企业查询测试 ====================
+
+    @Nested
+    @DisplayName("产生企业查询固废列表 - queryByProducer")
+    class QueryByProducerTests {
+
+        @Test
+        @DisplayName("应该分页返回产生企业的固废列表")
+        void shouldReturnPagedWasteList() {
+            // Given
+            Long producerId = 1L;
+            int page = 1;
+            int size = 10;
+
+            WasteInfo waste1 = new WasteInfo();
+            waste1.setId(1L);
+            waste1.setWasteName("废金属");
+
+            WasteInfo waste2 = new WasteInfo();
+            waste2.setId(2L);
+            waste2.setWasteName("建筑渣土");
+
+            // 模拟 MyBatis-Plus Page 查询结果
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(2L);
+            when(mockPage.getRecords()).thenReturn(List.of(waste1, waste2));
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            // When
+            PageResult<WasteInfo> result = wasteService.queryByProducer(producerId, page, size);
+
+            // Then
+            assertThat(result).isNotNull();
+            assertThat(result.getTotal()).isEqualTo(2);
+            assertThat(result.getRecords()).hasSize(2);
+            assertThat(result.getPage()).isEqualTo(page);
+            assertThat(result.getSize()).isEqualTo(size);
+        }
+
+        @Test
+        @DisplayName("当产生企业没有固废时应该返回空列表")
+        void shouldReturnEmptyListWhenNoWaste() {
+            // Given
+            Long producerId = 99L;
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(0L);
+            when(mockPage.getRecords()).thenReturn(List.of());
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            // When
+            PageResult<WasteInfo> result = wasteService.queryByProducer(producerId, 1, 10);
+
+            // Then
+            assertThat(result.getRecords()).isEmpty();
+            assertThat(result.getTotal()).isZero();
+        }
+    }
+
+    // ==================== 多维筛选查询测试 ====================
+
+    @Nested
+    @DisplayName("多维筛选查询 - queryList")
+    class QueryListTests {
+
+        @Test
+        @DisplayName("按状态筛选查询时应该返回匹配结果")
+        void shouldFilterByStatus() {
+            // Given
+            WasteQueryDTO query = new WasteQueryDTO();
+            query.setStatus(1);
+            query.setPage(1);
+            query.setSize(10);
+
+            WasteInfo waste = new WasteInfo();
+            waste.setId(1L);
+            waste.setCategoryId(10L);
+            waste.setProducerId(5L);
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(1L);
+            when(mockPage.getRecords()).thenReturn(List.of(waste));
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            WasteCategory category = new WasteCategory();
+            category.setId(10L);
+            category.setCategoryName("建筑垃圾");
+            when(categoryMapper.selectById(10L)).thenReturn(category);
+
+            ProducerEnterprise enterprise = new ProducerEnterprise();
+            enterprise.setId(5L);
+            enterprise.setEnterpriseName("测试企业");
+            when(producerEnterpriseMapper.selectById(5L)).thenReturn(enterprise);
+
+            // When
+            PageResult<WasteDetailVO> result = wasteService.queryList(query);
+
+            // Then
+            assertThat(result).isNotNull();
+            assertThat(result.getTotal()).isEqualTo(1);
+            assertThat(result.getRecords()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("按危害等级筛选时应该返回匹配结果")
+        void shouldFilterByHazardLevel() {
+            // Given
+            WasteQueryDTO query = new WasteQueryDTO();
+            query.setHazardLevel(3); // 危险固废
+            query.setPage(1);
+            query.setSize(10);
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(0L);
+            when(mockPage.getRecords()).thenReturn(List.of());
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            // When
+            PageResult<WasteDetailVO> result = wasteService.queryList(query);
+
+            // Then：没有匹配的危险固废
+            assertThat(result.getTotal()).isZero();
+            assertThat(result.getRecords()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("关键词搜索应同时匹配固废名称和企业名称")
+        void shouldSearchByKeyword() {
+            // Given：搜索"建筑"关键词
+            WasteQueryDTO query = new WasteQueryDTO();
+            query.setKeyword("建筑");
+            query.setPage(1);
+            query.setSize(10);
+
+            // 模拟匹配到的企业
+            ProducerEnterprise matchedEnterprise = new ProducerEnterprise();
+            matchedEnterprise.setId(10L);
+            matchedEnterprise.setEnterpriseName("北京建筑公司");
+            when(producerEnterpriseMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(matchedEnterprise));
+
+            WasteInfo waste = new WasteInfo();
+            waste.setId(1L);
+            waste.setCategoryId(10L);
+            waste.setProducerId(10L);
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(1L);
+            when(mockPage.getRecords()).thenReturn(List.of(waste));
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            WasteCategory category = new WasteCategory();
+            category.setId(10L);
+            category.setCategoryName("建筑垃圾");
+            when(categoryMapper.selectById(10L)).thenReturn(category);
+
+            ProducerEnterprise enterprise = new ProducerEnterprise();
+            enterprise.setId(10L);
+            enterprise.setEnterpriseName("北京建筑公司");
+            when(producerEnterpriseMapper.selectById(10L)).thenReturn(enterprise);
+
+            // When
+            PageResult<WasteDetailVO> result = wasteService.queryList(query);
+
+            // Then
+            assertThat(result.getTotal()).isEqualTo(1);
+            assertThat(result.getRecords()).hasSize(1);
+        }
+    }
+}

@@ -73,12 +73,17 @@
         <router-view />
       </el-main>
     </el-container>
+    <AiChatWidget />
   </el-container>
-
-  <AiChatWidget />
 </template>
 
 <script setup>
+/**
+ * 产生企业后台布局 —— 侧边栏 + 顶栏 + 主内容区 + AI 客服悬浮按钮
+ *
+ * 侧边栏菜单：工作台、企业信息、我的固废、发布固废、订单管理
+ * 顶栏：面包屑、通知铃铛、主题切换、用户下拉菜单
+ */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -93,9 +98,16 @@ const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
+/** 当前激活的菜单项 */
 const activeMenu = computed(() => route.path)
+
+/** 侧边栏宽度 —— 折叠时 64px，展开时 220px */
 const sidebarWidth = computed(() => appStore.sidebarCollapsed ? '64px' : '220px')
 
+/**
+ * 顶栏用户下拉命令处理
+ * @param {string} command logout 退出登录 | portal 返回前台首页
+ */
 function handleCmd(command) {
   if (command === 'logout') {
     authStore.logout()

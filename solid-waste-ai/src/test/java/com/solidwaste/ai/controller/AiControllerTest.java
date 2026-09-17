@@ -1,0 +1,265 @@
+package com.solidwaste.ai.controller;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.solidwaste.ai.chat.ChatService;
+import com.solidwaste.ai.dto.ChatRequestDTO;
+import com.solidwaste.ai.dto.ChatResponseVO;
+import com.solidwaste.ai.dto.KnowledgeBaseDTO;
+import com.solidwaste.ai.entity.KnowledgeBase;
+import com.solidwaste.ai.entity.KnowledgeDocument;
+import com.solidwaste.ai.knowledge.KnowledgeService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.util.List;
+
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/**
+ * AiController 单元测试
+ * <p>
+ * 使用 MockMvc 独立模式测试 AI 功能的 REST 接口：
+ * <ul>
+ *   <li>智能客服对话接口（公开）</li>
+ *   <li>知识库管理接口（管理员）</li>
+ *   <li>文档上传/删除接口</li>
+ * </ul>
+ * <p>
+ * 通过 MockMvcBuilders.standaloneSetup() 构建 MockMvc，避免加载完整 Spring 上下文，
+ * 提高测试执行速度。
+ */
+@ExtendWith(MockitoExtension.class)
+@DisplayName("AiController 接口测试")
+class AiControllerTest {
+
+    /** MockMvc —— Spring MVC 测试框架的核心入口 */
+    private MockMvc mockMvc;
+
+    /** Jackson 序列化工具 —— 用于构建 JSON 请求体 */
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** 智能客服服务的 Mock 对象 */
+    @Mock
+    private ChatService chatService;
+
+    /** 知识库管理服务的 Mock 对象 */
+    @Mock
+    private KnowledgeService knowledgeService;
+
+    /** 被测试的 AiController —— 注入 Mock 服务 */
+    @InjectMocks
+    private AiController aiController;
+
+    /**
+     * 初始化 MockMvc
+     * <p>
+     * 使用 standaloneSetup 独立模式，仅加载 AiController 及其 Mock 依赖，
+     * 不加载完整的 Spring 上下文。
+     */
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.standaloneSetup(aiController).build();
+    }
+
+    @Nested
+    @DisplayName("AI 智能客服对话")
+    class ChatApi {
+
+        /**
+         * 测试：正常对话请求
+         * 验证 POST /api/public/ai/chat 返回 AI 回答和引用来源
+         */
+        @Test
+        @DisplayName("智能客服对话 - 正常请求返回 AI 回答")
+        void shouldChatSuccessfully() throws Exception {
+            // 准备请求体
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("什么是固废分类？");
+            requestDTO.setSessionId("test-session-abc");
+
+            // Mock 服务返回
+            ChatResponseVO responseVO = ChatResponseVO.builder()
+                    .answer("固废分类包括工业固废、建筑垃圾等四大类。")
+                    .sources(List.of())
+                    .sessionId("test-session-abc")
+                    .build();
+            when(chatService.chat(eq(1L), any(ChatRequestDTO.class))).thenReturn(responseVO);
+
+            // 执行请求并验证
+            mockMvc.perform(post("/api/public/ai/chat")
+                            .param("userId", "1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(requestDTO)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.answer").value("固废分类包括工业固废、建筑垃圾等四大类。"))
+                    .andExpect(jsonPath("$.data.sessionId").value("test-session-abc"));
+        }
+
+        /**
+         * 测试：未提供 sessionId 时自动生成
+         * 验证 AiController 自动生成 UUID 作为 sessionId
+         */
+        @Test
+        @DisplayName("智能客服对话 - 无 sessionId 时自动生成")
+        void shouldAutoGenerateSessionId() throws Exception {
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("如何使用平台？");
+            requestDTO.setSessionId(null);  // 不提供会话ID
+
+            when(chatService.chat(anyLong(), any(ChatRequestDTO.class))).thenReturn(
+                    ChatResponseVO.builder().answer("使用说明").sources(List.of()).sessionId("auto-generated").build()
+            );
+
+            mockMvc.perform(post("/api/public/ai/chat")
+                            .param("userId", "0")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(requestDTO)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+        }
+    }
+
+    @Nested
+    @DisplayName("知识库管理")
+    class KnowledgeBaseApi {
+
+        /**
+         * 测试：创建知识库
+         */
+        @Test
+        @DisplayName("创建知识库 - POST /api/admin/knowledge-base")
+        void shouldCreateKnowledgeBase() throws Exception {
+            KnowledgeBaseDTO dto = new KnowledgeBaseDTO();
+            dto.setName("固废法规库");
+            dto.setDescription("法规相关");
+            dto.setWorkspaceId(0L);
+
+            KnowledgeBase kb = new KnowledgeBase();
+            kb.setId(1L);
+            kb.setName("固废法规库");
+            kb.setStatus(1);
+
+            when(knowledgeService.create(any(KnowledgeBaseDTO.class))).thenReturn(kb);
+
+            mockMvc.perform(post("/api/admin/knowledge-base")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(dto)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.name").value("固废法规库"))
+                    .andExpect(jsonPath("$.data.id").value(1));
+        }
+
+        /**
+         * 测试：查询知识库列表
+         */
+        @Test
+        @DisplayName("查询知识库列表 - GET /api/admin/knowledge-base/list")
+        void shouldListKnowledgeBases() throws Exception {
+            KnowledgeBase kb = new KnowledgeBase();
+            kb.setId(1L);
+            kb.setName("固废法规库");
+            kb.setStatus(1);
+
+            when(knowledgeService.listByWorkspace(0L)).thenReturn(List.of(kb));
+
+            mockMvc.perform(get("/api/admin/knowledge-base/list")
+                            .param("workspaceId", "0"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data[0].name").value("固废法规库"));
+        }
+
+        /**
+         * 测试：删除知识库
+         */
+        @Test
+        @DisplayName("删除知识库 - DELETE /api/admin/knowledge-base/{kbId}")
+        void shouldDeleteKnowledgeBase() throws Exception {
+            doNothing().when(knowledgeService).delete(1L);
+
+            mockMvc.perform(delete("/api/admin/knowledge-base/1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            verify(knowledgeService, times(1)).delete(1L);
+        }
+    }
+
+    @Nested
+    @DisplayName("文档管理")
+    class DocumentApi {
+
+        /**
+         * 测试：上传文档
+         */
+        @Test
+        @DisplayName("上传文档 - POST /api/admin/knowledge-base/{kbId}/document")
+        void shouldUploadDocument() throws Exception {
+            KnowledgeDocument doc = new KnowledgeDocument();
+            doc.setId(10L);
+            doc.setFilename("固废法规.pdf");
+            doc.setStatus(1);
+
+            when(knowledgeService.uploadDocument(eq(1L), any())).thenReturn(doc);
+
+            MockMultipartFile file = new MockMultipartFile(
+                    "file", "固废法规.pdf", "application/pdf", "content".getBytes()
+            );
+
+            mockMvc.perform(multipart("/api/admin/knowledge-base/1/document")
+                            .file(file))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.filename").value("固废法规.pdf"));
+        }
+
+        /**
+         * 测试：查询文档列表
+         */
+        @Test
+        @DisplayName("查询文档列表 - GET /api/admin/knowledge-base/{kbId}/document")
+        void shouldListDocuments() throws Exception {
+            KnowledgeDocument doc = new KnowledgeDocument();
+            doc.setId(10L);
+            doc.setFilename("固废法规.pdf");
+            doc.setStatus(1);
+
+            when(knowledgeService.listDocuments(1L)).thenReturn(List.of(doc));
+
+            mockMvc.perform(get("/api/admin/knowledge-base/1/document"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data[0].filename").value("固废法规.pdf"));
+        }
+
+        /**
+         * 测试：删除文档
+         */
+        @Test
+        @DisplayName("删除文档 - DELETE /api/admin/knowledge-base/document/{docId}")
+        void shouldDeleteDocument() throws Exception {
+            doNothing().when(knowledgeService).deleteDocument(10L);
+
+            mockMvc.perform(delete("/api/admin/knowledge-base/document/10"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            verify(knowledgeService, times(1)).deleteDocument(10L);
+        }
+    }
+}

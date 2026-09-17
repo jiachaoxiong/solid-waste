@@ -76,18 +76,33 @@
 </template>
 
 <script setup>
+/**
+ * 处置企业固废市场 —— 浏览可处置的固废信息
+ *
+ * 功能：
+ * - 多条件筛选：固废分类、所在城市、危害等级、关键词
+ * - 列表展示固废信息
+ * - 制定方案：跳转到 /disposer/plan/:wasteId
+ * - 分页
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { browseMarket } from '../../api/disposer'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 固废列表数据 */
 const tableData = ref([])
+
+/** 分页参数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 
+/** 筛选条件 */
 const filters = reactive({
   categoryId: null,
   city: '',

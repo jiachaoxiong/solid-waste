@@ -67,6 +67,15 @@
 </template>
 
 <script setup>
+/**
+ * 处置方案页面 —— 管理和查看已提交的处置方案
+ *
+ * 功能：
+ * - 按状态筛选方案
+ * - 查看方案详情弹窗
+ * - 跳转到运输路线页面（已确认/运输中/处置中状态）
+ * - 分页
+ */
 import { ref, onMounted } from 'vue'
 import { getOrderList } from '../../api/disposer'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -75,13 +84,22 @@ import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 方案列表数据 */
 const tableData = ref([])
+
+/** 分页参数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+
+/** 状态筛选 */
 const statusFilter = ref('')
 
+/** 方案详情弹窗 */
 const detailVisible = ref(false)
 const currentPlan = ref(null)
 

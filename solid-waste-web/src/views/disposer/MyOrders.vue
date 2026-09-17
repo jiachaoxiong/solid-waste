@@ -85,6 +85,16 @@
 </template>
 
 <script setup>
+/**
+ * 处置企业订单管理 —— 管理处置订单和运输状态
+ *
+ * 功能：
+ * - 按状态筛选订单
+ * - 更新处置进度（状态、进度文字、完成百分比）
+ * - 查看运输路线
+ * - 取消订单（待确认状态才可取消）
+ * - 分页
+ */
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getOrderList, updateProgress, cancelOrder } from '../../api/disposer'
@@ -94,19 +104,30 @@ import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 更新进度按钮加载状态 */
 const updating = ref(false)
+
+/** 订单列表数据 */
 const tableData = ref([])
+
+/** 分页参数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+
+/** 订单状态筛选 */
 const statusFilter = ref('')
 
+/** 更新进度弹窗 */
 const progressVisible = ref(false)
-const progressText = ref('')
-const progressPercent = ref(0)
-const progressStatus = ref(3)
-const currentRow = ref(null)
+const progressText = ref('')       // 进度文字
+const progressPercent = ref(0)     // 完成百分比 0-100
+const progressStatus = ref(3)      // 订单状态
+const currentRow = ref(null)       // 当前操作的订单
 
 onMounted(() => { loadData() })
 

@@ -56,6 +56,14 @@
 </template>
 
 <script setup>
+/**
+ * 提交处置方案页面 —— 处置企业为指定固废制定处置方案
+ *
+ * 流程：
+ * 1. 展示固废信息概览（目标固废的基本信息）
+ * 2. 填写处置方案：处置方式、可处置量、报价、方案内容、预计周期
+ * 3. 提交后跳转到处置方案列表页
+ */
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -67,20 +75,28 @@ import PageHeader from '@/components/PageHeader.vue'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+
+/** 表单引用 */
 const formRef = ref(null)
+
+/** 提交按钮加载状态 */
 const submitting = ref(false)
+
+/** 目标固废信息（只读展示） */
 const wasteInfo = ref(null)
 
+/** 处置方案表单数据 */
 const form = reactive({
-  wasteId: null,
-  disposalMethod: '',
-  capacity: null,
-  price: null,
-  planContent: '',
-  estimatedDays: null,
-  remark: ''
+  wasteId: null,          // 固废 ID
+  disposalMethod: '',     // 处置方式
+  capacity: null,         // 可处置量(吨)
+  price: null,            // 报价(元/吨)
+  planContent: '',        // 方案详细内容
+  estimatedDays: null,    // 预计周期(天)
+  remark: ''              // 备注
 })
 
+/** 最大可处置量 —— 不超过固废总量 */
 const maxCapacity = computed(() => wasteInfo.value?.quantity || 0)
 
 const rules = {

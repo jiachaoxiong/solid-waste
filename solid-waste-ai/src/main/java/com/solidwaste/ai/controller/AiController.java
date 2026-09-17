@@ -13,11 +13,19 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * AI 功能 REST 控制器 —— 智能客服 + 知识库管理
- * 公开接口路径：/api/public/ai/chat（无需登录）
- * 管理接口路径：/api/admin/knowledge-base/**（需管理员权限）
+ * <p>
+ * 提供两类接口：
+ * <ul>
+ *   <li><b>公开接口</b>（/api/public/ai/chat）：无需登录即可使用 AI 智能客服对话</li>
+ *   <li><b>管理接口</b>（/api/admin/knowledge-base/**）：需要管理员权限，管理知识库和文档</li>
+ * </ul>
+ * <p>
+ * 使用 @RestController 注解表示所有方法返回值自动序列化为 JSON，
+ * @RequiredArgsConstructor 通过 Lombok 生成构造器注入。
  */
 @RestController
 @RequestMapping("/api")
@@ -29,53 +37,95 @@ public class AiController {
 
     /**
      * AI 智能客服对话（公开接口，无需登录）
-     * @param request 包含问题、会话ID、知识库ID
+     * <p>
+     * 接收用户问题，调用 ChatService 执行 RAG 流程，返回 AI 生成的回答
+     * 以及引用的知识库来源。如果前端未提供 sessionId，则自动生成 UUID。
+     *
+     * @param request 包含问题、会话ID、可选的知识库ID
      * @param userId  可选用户ID，未登录时默认为0
+     * @return 包含 AI 回答文本和引用来源的响应
      */
     @PostMapping("/public/ai/chat")
     public Result<ChatResponseVO> chat(@RequestBody ChatRequestDTO request,
                                        @RequestParam(required = false, defaultValue = "0") Long userId) {
-        // 如果没有会话ID，自动生成一个
+        // 如果没有会话ID，自动生成一个 UUID 作为新会话标识
         if (request.getSessionId() == null || request.getSessionId().isBlank()) {
-            request.setSessionId(java.util.UUID.randomUUID().toString());
+            request.setSessionId(UUID.randomUUID().toString());
         }
         return Result.ok(chatService.chat(userId, request));
     }
 
-    /** 创建知识库 */
+    /**
+     * 创建知识库（管理员接口）
+     *
+     * @param dto 知识库名称、描述、工作空间ID
+     * @return 创建成功的知识库实体
+     */
     @PostMapping("/admin/knowledge-base")
     public Result<KnowledgeBase> createKnowledgeBase(@RequestBody KnowledgeBaseDTO dto) {
         return Result.ok(knowledgeService.create(dto));
     }
 
-    /** 知识库列表 */
+    /**
+     * 查询知识库列表（管理员接口）
+     *
+     * @param workspaceId 工作空间ID，0 表示查询平台级知识库
+     * @return 知识库列表（按创建时间倒序）
+     */
     @GetMapping("/admin/knowledge-base/list")
     public Result<List<KnowledgeBase>> listKnowledgeBase(
             @RequestParam(required = false, defaultValue = "0") Long workspaceId) {
         return Result.ok(knowledgeService.listByWorkspace(workspaceId));
     }
 
-    /** 删除知识库 */
+    /**
+     * 删除知识库（管理员接口）
+     * <p>
+     * 同时删除知识库关联的所有文档记录和向量数据。
+     *
+     * @param kbId 知识库ID
+     * @return 操作结果
+     */
     @DeleteMapping("/admin/knowledge-base/{kbId}")
     public Result<Void> deleteKnowledgeBase(@PathVariable Long kbId) {
         knowledgeService.delete(kbId);
         return Result.ok("知识库已删除", null);
     }
 
-    /** 上传文档到知识库 */
+    /**
+     * 上传文档到知识库（管理员接口）
+     * <p>
+     * 支持 PDF/Word/TXT 等格式，上传后自动完成解析、分段、向量化、存储。
+     *
+     * @param kbId 目标知识库ID
+     * @param file 上传的文件（MultipartFile）
+     * @return 文档实体（包含处理状态）
+     */
     @PostMapping("/admin/knowledge-base/{kbId}/document")
     public Result<KnowledgeDocument> uploadDocument(@PathVariable Long kbId,
                                                      @RequestParam("file") MultipartFile file) {
         return Result.ok(knowledgeService.uploadDocument(kbId, file));
     }
 
-    /** 知识库文档列表 */
+    /**
+     * 查询知识库下的文档列表（管理员接口）
+     *
+     * @param kbId 知识库ID
+     * @return 文档列表（按创建时间倒序）
+     */
     @GetMapping("/admin/knowledge-base/{kbId}/document")
     public Result<List<KnowledgeDocument>> listDocuments(@PathVariable Long kbId) {
         return Result.ok(knowledgeService.listDocuments(kbId));
     }
 
-    /** 删除文档 */
+    /**
+     * 删除文档（管理员接口）
+     * <p>
+     * 同时删除向量库中该文档的所有向量数据。
+     *
+     * @param docId 文档ID
+     * @return 操作结果
+     */
     @DeleteMapping("/admin/knowledge-base/document/{docId}")
     public Result<Void> deleteDocument(@PathVariable Long docId) {
         knowledgeService.deleteDocument(docId);

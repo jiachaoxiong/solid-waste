@@ -1,3 +1,6 @@
+/**
+ * AI 模块 API —— 智能客服对话、知识库管理、文档上传
+ */
 import request from '../utils/request'
 
 /**

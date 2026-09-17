@@ -30,10 +30,24 @@ import java.util.Collections;
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    /**
+     * JWT 工具类 —— 用于 Token 的解析和验证
+     */
     private final JwtUtil jwtUtil;
+
+    /**
+     * Ant 风格路径匹配器 —— 用于白名单路径的模糊匹配（支持 ** 通配符）
+     */
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
-    /** 无需认证的路径（白名单） */
+    /**
+     * 无需认证的路径白名单 —— 这些路径跳过 JWT 认证
+     * <ul>
+     *   <li>/api/public/** —— 公开门户接口</li>
+     *   <li>/api/auth/** —— 登录注册接口</li>
+     *   <li>/v3/api-docs/** 等 —— API 文档（Knife4j / Swagger）</li>
+     * </ul>
+     */
     private static final String[] WHITELIST = {
             "/api/public/**",
             "/api/auth/**",
@@ -43,6 +57,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             "/webjars/**"
     };
 
+    /**
+     * 判断当前请求是否应跳过此过滤器
+     * <p>
+     * 如果请求路径匹配白名单中任意一项，则跳过 JWT 认证直接放行
+     *
+     * @param request HTTP 请求对象
+     * @return true-跳过过滤器，false-继续执行过滤器
+     */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getServletPath();

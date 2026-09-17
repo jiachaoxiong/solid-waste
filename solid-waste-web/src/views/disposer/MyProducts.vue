@@ -54,6 +54,12 @@
 </template>
 
 <script setup>
+/**
+ * 再生产品管理 —— 处置企业管理再生产品信息
+ *
+ * 功能：列表展示、新增产品、编辑产品、删除产品
+ * 产品字段：名称、类别、参考价格、单位、描述
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getProducts, addProduct, updateProduct, deleteProduct } from '../../api/disposer'
@@ -63,12 +69,24 @@ import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 保存按钮加载状态 */
 const saving = ref(false)
+
+/** 产品列表数据 */
 const tableData = ref([])
+
+/** 新增/编辑弹窗 */
 const dialogVisible = ref(false)
 const isEdit = ref(false)
-const prodForm = reactive({ id: null, name: '', category: '', price: null, unit: '', description: '' })
+
+/** 产品表单数据 */
+const prodForm = reactive({
+  id: null, name: '', category: '', price: null, unit: '', description: ''
+})
 
 onMounted(() => { loadData() })
 

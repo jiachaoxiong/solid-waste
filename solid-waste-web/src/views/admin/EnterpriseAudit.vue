@@ -95,6 +95,15 @@
 </template>
 
 <script setup>
+/**
+ * 企业审核页面 —— 管理员审核企业注册申请
+ *
+ * 功能：
+ * - 按审核状态筛选：待审核(0)、已通过(1)、已驳回(2)、全部
+ * - 查看企业详情弹窗
+ * - 审核通过 / 驳回（需填写驳回原因）
+ * - 分页列表
+ */
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getEnterpriseAuditList, approveEnterprise, rejectEnterprise } from '@/api/admin'
@@ -102,20 +111,31 @@ import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 驳回操作加载状态 */
 const rejecting = ref(false)
+
+/** 企业审核列表数据 */
 const tableData = ref([])
+
+/** 分页参数：当前页码、每页条数、总条数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+
+/** 审核状态筛选：0 待审核 | 1 已通过 | 2 已驳回 */
 const statusFilter = ref(0)
 
+/** 企业详情弹窗 */
 const detailVisible = ref(false)
 const currentEnterprise = ref(null)
 
+/** 驳回原因弹窗 */
 const rejectVisible = ref(false)
 const rejectReason = ref('')
-const rejectTarget = ref(null)
+const rejectTarget = ref(null)  // 待驳回的企业对象
 
 onMounted(() => { loadData() })
 

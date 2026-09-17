@@ -52,6 +52,20 @@ public class DisposalServiceImpl implements DisposalService {
     private final ProducerEnterpriseMapper producerMapper;
     private final DisposerEnterpriseMapper disposerMapper;
 
+    /**
+     * 浏览固废市场（多维度筛选）
+     * <p>
+     * ★ 复杂关联查询优化：使用索引顺序构建WHERE条件，利用 waste_info 表的索引：
+     * <ul>
+     *   <li>idx_status：按状态筛选，只查询待处置固废</li>
+     *   <li>idx_category：按分类筛选，父级分类自动展开包含所有子分类</li>
+     *   <li>idx_publish_time：按发布时间倒序排列</li>
+     * </ul>
+     * 关键词搜索同时匹配固废名称和产生企业名称。
+     *
+     * @param query 市场查询条件，包含分页参数和多维筛选
+     * @return 分页结果，WasteDetailVO包含固废信息及关联企业信息
+     */
     @Override
     public PageResult<WasteDetailVO> browseMarket(MarketQueryDTO query) {
         // ★ 复杂关联查询优化：使用索引顺序构建WHERE条件
@@ -135,10 +149,28 @@ public class DisposalServiceImpl implements DisposalService {
         return PageResult.of(resultPage.getTotal(), query.getPage(), query.getSize(), voList);
     }
 
+    /**
+     * 提交处置方案（创建处置订单）
+     * <p>
+     * 业务流程：
+     * <ol>
+     *   <li>校验固废是否存在且状态为「待处置」</li>
+     *   <li>校验处置企业信息是否完善</li>
+     *   <li>生成唯一订单编号（SW前缀+时间戳+随机数）</li>
+     *   <li>创建处置订单（初始状态：待确认）</li>
+     *   <li>更新固废状态为「处置中」，防止重复接单</li>
+     * </ol>
+     * 使用事务保证订单创建和固废状态更新的原子性。
+     *
+     * @param disposerId 处置企业用户ID
+     * @param dto        处置方案，含处置方式、方案内容、报价、约定处置量
+     * @return 生成的订单VO，含订单编号
+     * @throws BusinessException 如果固废已失效或企业信息不完善
+     */
     @Override
     @Transactional
     public DisposalOrderVO submitPlan(Long disposerId, DisposalPlanDTO dto) {
-        // 查询固废信息
+        // 查询固废信息，校验是否可接单
         WasteInfo wasteInfo = wasteInfoMapper.selectById(dto.getWasteId());
         if (wasteInfo == null || wasteInfo.getStatus() != 1) {
             throw new BusinessException("该固废信息已失效或已被接单");
@@ -173,6 +205,18 @@ public class DisposalServiceImpl implements DisposalService {
         return convertToVO(order);
     }
 
+    /**
+     * 查询处置企业的订单列表（分页）
+     * <p>
+     * 先通过userId查询处置企业ID，再按企业ID查询订单。
+     * 支持按订单状态筛选，按创建时间倒序排列。
+     *
+     * @param disposerId 处置企业用户ID
+     * @param status     订单状态筛选（可选）
+     * @param page       当前页码
+     * @param size       每页大小
+     * @return 分页结果，订单VO含固废名称、处置企业名称
+     */
     @Override
     public PageResult<DisposalOrderVO> queryOrders(Long disposerId, Integer status, Integer page, Integer size) {
         DisposerEnterprise disposer = disposerMapper.selectOne(
@@ -198,6 +242,17 @@ public class DisposalServiceImpl implements DisposalService {
         return PageResult.of(resultPage.getTotal(), page, size, voList);
     }
 
+    /**
+     * 查询产生企业的订单列表（分页）
+     * <p>
+     * 产生企业查看所有处置企业提交的处置方案。
+     *
+     * @param producerId 产生企业ID
+     * @param status     订单状态筛选（可选）
+     * @param page       当前页码
+     * @param size       每页大小
+     * @return 分页结果
+     */
     @Override
     public PageResult<DisposalOrderVO> queryProducerOrders(Long producerId, Integer status, Integer page, Integer size) {
         LambdaQueryWrapper<DisposalOrder> wrapper = new LambdaQueryWrapper<>();
@@ -217,6 +272,15 @@ public class DisposalServiceImpl implements DisposalService {
         return PageResult.of(resultPage.getTotal(), page, size, voList);
     }
 
+    /**
+     * 查看订单详情
+     * <p>
+     * 查询订单并填充关联的固废名称、双方企业名称和状态描述。
+     *
+     * @param orderId 订单ID
+     * @return 订单详情VO
+     * @throws BusinessException 如果订单不存在
+     */
     @Override
     public DisposalOrderVO getOrderDetail(Long orderId) {
         DisposalOrder order = orderMapper.selectById(orderId);
@@ -226,6 +290,18 @@ public class DisposalServiceImpl implements DisposalService {
         return convertToVO(order);
     }
 
+    /**
+     * 更新处置进度
+     * <p>
+     * 处置企业更新订单状态，流程：待确认→已确认→运输中→处置中→已完成。
+     * 验证操作权限（订单必须属于当前处置企业）。
+     * 当状态更新为「已完成」时自动将关联固废状态更新为「已处置」。
+     *
+     * @param orderId 订单ID
+     * @param status  新状态码
+     * @param userId  操作人用户ID
+     * @throws BusinessException 如果订单不存在或无权限操作
+     */
     @Override
     @Transactional
     public void updateProgress(Long orderId, Integer status, Long userId) {
@@ -252,6 +328,15 @@ public class DisposalServiceImpl implements DisposalService {
         orderMapper.updateById(order);
     }
 
+    /**
+     * 产生企业确认处置方案
+     * <p>
+     * 校验产生企业身份和订单状态（必须为「待确认」），确认后状态变为「已确认」。
+     *
+     * @param orderId    订单ID
+     * @param producerId 产生企业ID（权限校验）
+     * @throws BusinessException 如果无权限或状态不正确
+     */
     @Override
     @Transactional
     public void confirmOrder(Long orderId, Long producerId) {
@@ -266,6 +351,18 @@ public class DisposalServiceImpl implements DisposalService {
         orderMapper.updateById(order);
     }
 
+    /**
+     * 产生企业确认处置完成并评价
+     * <p>
+     * 将订单状态设为「已完成」，记录完成时间、评分和评价。
+     * 同时更新关联固废状态为「已处置」。
+     *
+     * @param orderId    订单ID
+     * @param producerId 产生企业ID（权限校验）
+     * @param rating     评分（可选），1-5星
+     * @param remark     评价备注（可选）
+     * @throws BusinessException 如果无权限操作
+     */
     @Override
     @Transactional
     public void completeOrder(Long orderId, Long producerId, Integer rating, String remark) {
@@ -287,6 +384,15 @@ public class DisposalServiceImpl implements DisposalService {
         }
     }
 
+    /**
+     * 取消订单
+     * <p>
+     * 仅「待确认」状态的订单可以取消。取消后恢复关联固废状态为「待处置」。
+     *
+     * @param orderId 订单ID
+     * @param userId  操作人用户ID（权限校验）
+     * @throws BusinessException 如果订单不存在或状态不可取消
+     */
     @Override
     @Transactional
     public void cancelOrder(Long orderId, Long userId) {
@@ -309,7 +415,14 @@ public class DisposalServiceImpl implements DisposalService {
         }
     }
 
-    /** 将订单实体转换为VO（填充关联信息） */
+    /**
+     * 将订单实体转换为VO（填充关联信息）
+     * <p>
+     * 填充固废名称、产生企业名称、处置企业名称和订单状态描述。
+     *
+     * @param order 订单实体
+     * @return 包含完整关联信息的订单VO
+     */
     private DisposalOrderVO convertToVO(DisposalOrder order) {
         DisposalOrderVO vo = new DisposalOrderVO();
         BeanUtil.copyProperties(order, vo);

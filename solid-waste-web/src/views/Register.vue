@@ -42,6 +42,15 @@
 </template>
 
 <script setup>
+/**
+ * 注册页面 —— 企业用户注册
+ *
+ * 注册流程：
+ * 1. 填写用户名、密码（至少6位）、手机号
+ * 2. 选择角色：固废产生企业(FACTORY) 或 固废处置企业(RECYCLER)
+ * 3. 填写企业名称
+ * 4. 调用 register API，成功后自动登录并跳转到对应后台
+ */
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -49,11 +58,28 @@ import { User, Lock, Phone, OfficeBuilding } from '@element-plus/icons-vue'
 import { register } from '@/api/auth'
 import { useAuthStore } from '@/stores/useAuthStore'
 
+/** 路由实例 */
 const router = useRouter()
+
+/** 认证状态管理 */
 const authStore = useAuthStore()
+
+/** 表单组件引用 */
 const formRef = ref(null)
+
+/** 注册按钮加载状态 */
 const loading = ref(false)
-const form = reactive({ username: '', password: '', phone: '', role: 'PRODUCER', enterpriseName: '' })
+
+/** 注册表单数据 —— 包含角色卡片选择和表单字段 */
+const form = reactive({
+  username: '',       // 用户名
+  password: '',       // 密码（至少6位）
+  phone: '',          // 手机号
+  role: 'PRODUCER',   // 角色：PRODUCER 产生企业 | DISPOSER 处置企业
+  enterpriseName: ''  // 企业名称
+})
+
+/** 表单校验规则 */
 const rules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [
@@ -65,6 +91,10 @@ const rules = {
   enterpriseName: [{ required: true, message: '请输入企业名称', trigger: 'blur' }]
 }
 
+/**
+ * 处理注册提交
+ * 1. 表单验证 -> 2. 调用注册 API -> 3. 存储 Token -> 4. 跳转角色首页
+ */
 async function handleRegister() {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return

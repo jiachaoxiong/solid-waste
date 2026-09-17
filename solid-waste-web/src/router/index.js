@@ -1,3 +1,17 @@
+/**
+ * 路由配置 —— 定义应用所有页面路由和导航守卫
+ *
+ * 路由结构：
+ * - / (PortalLayout)       → 门户公开页面：首页、固废市场、详情
+ * - /login /register       → 认证页面（AuthLayout）
+ * - /producer/*            → 产生企业后台（需登录）
+ * - /disposer/*            → 处置企业后台（需登录）
+ * - /admin/*               → 管理后台（需登录）
+ *
+ * 导航守卫：
+ * - beforeEach：登录鉴权，未登录访问受保护路由时跳转登录页
+ * - afterEach：自动生成面包屑导航数据
+ */
 import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
@@ -74,12 +88,23 @@ const routes = [
   }
 ]
 
+/**
+ * 创建路由实例 —— 使用 HTML5 History 模式（无 # 号）
+ * 生产环境需后端配置 fallback 到 index.html
+ */
 const router = createRouter({
   history: createWebHistory(),
   routes
 })
 
-// 路由守卫 —— 鉴权
+/**
+ * 全局前置守卫 —— 登录鉴权
+ *
+ * 规则：
+ * - /producer/*、/disposer/*、/admin/* 需要登录
+ * - 未登录访问这些路径时，重定向到 /login
+ * - 公开页面（/、/waste-list 等）无需登录
+ */
 router.beforeEach((to, from, next) => {
   const token = localStorage.getItem('token')
   const requiresAuth = to.path.startsWith('/producer') ||
@@ -92,7 +117,13 @@ router.beforeEach((to, from, next) => {
   }
 })
 
-// 路由后置守卫 —— 自动生成面包屑
+/**
+ * 全局后置守卫 —— 自动生成面包屑导航
+ *
+ * 遍历当前路由匹配的所有记录，提取 meta.title 生成面包屑数组
+ * 通过 useAppStore.setBreadcrumbs() 写入全局状态
+ * 面包屑由 AppBreadcrumb.vue 组件消费渲染
+ */
 router.afterEach((to) => {
   import('@/stores/useAppStore').then(({ useAppStore }) => {
     const appStore = useAppStore()

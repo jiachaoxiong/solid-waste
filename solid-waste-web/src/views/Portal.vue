@@ -75,6 +75,17 @@
 </template>
 
 <script setup>
+/**
+ * 门户首页 —— 平台公开首页
+ *
+ * 页面结构：
+ * 1. Hero 区域：标题 + 描述 + 操作按钮（左侧），统计小卡片 + 搜索框（右侧）
+ * 2. 三列信息卡片：最新固废动态、区域数据图表、固废分类导航
+ *
+ * 数据来源：
+ * - getWasteList()：获取最新固废列表
+ * - getOverview()：获取平台总览统计数据
+ */
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
@@ -82,12 +93,25 @@ import { Search } from '@element-plus/icons-vue'
 import { getWasteList, getOverview } from '@/api/public'
 import EmptyState from '@/components/EmptyState.vue'
 
+/** 路由实例 */
 const router = useRouter()
+
+/** 搜索关键词 */
 const keyword = ref('')
+
+/** 最新固废列表 */
 const wasteList = ref([])
+
+/** 区域图表 DOM 引用 */
 const regionChartRef = ref(null)
+
+/** ECharts 图表实例 */
 let chart = null
 
+/**
+ * 平台统计数据 —— Hero 右侧四个小卡片
+ * 初始值为 '--'，onMounted 后通过 API 填充真实数据
+ */
 const stats = ref([
   { label: '产生企业', value: '--', icon: '🏭' },
   { label: '处置企业', value: '--', icon: '♻️' },
@@ -95,6 +119,9 @@ const stats = ref([
   { label: '资源化率', value: '--', icon: '📈' }
 ])
 
+/**
+ * 固废分类导航 —— 点击跳转到固废市场并按分类筛选
+ */
 const categories = ref([
   { id: 1, name: '工业固废', icon: '🏭' },
   { id: 7, name: '建筑垃圾', icon: '🏗️' },
@@ -102,6 +129,12 @@ const categories = ref([
   { id: 14, name: '危险废物', icon: '☣️' }
 ])
 
+/**
+ * 页面挂载时并行加载数据：
+ * - getWasteList()：最新固废列表
+ * - getOverview()：平台统计数据
+ * 加载完成后初始化 ECharts 并监听窗口 resize
+ */
 onMounted(async () => {
   try {
     const [wasteRes, overviewRes] = await Promise.all([
@@ -123,11 +156,13 @@ onMounted(async () => {
   window.addEventListener('resize', handleResize)
 })
 
+/** 组件卸载时销毁图表实例并移除 resize 监听 */
 onUnmounted(() => {
   if (chart) chart.dispose()
   window.removeEventListener('resize', handleResize)
 })
 
+/** 初始化京津冀区域 ECharts 柱状图 */
 function initChart() {
   if (!regionChartRef.value) return
   chart = echarts.init(regionChartRef.value)
@@ -149,8 +184,13 @@ function initChart() {
   })
 }
 
+/** 窗口 resize 时重新渲染图表 */
 function handleResize() { if (chart) chart.resize() }
+
+/** 搜索 —— 跳转到固废市场页面并携带关键词参数 */
 function search() { router.push({ path: '/waste-list', query: { keyword: keyword.value } }) }
+
+/** 按分类搜索 —— 跳转到固废市场页面并按分类 ID 筛选 */
 function searchByCategory(categoryId) { router.push({ path: '/waste-list', query: { categoryId } }) }
 </script>
 

@@ -10,6 +10,20 @@ import java.time.LocalDateTime;
 
 /**
  * 固废信息实体
+ * <p>
+ * 固废管理模块的核心数据实体，记录产生企业发布的每一条固废信息。
+ * 包含固废的基本属性（名称、分类、数量）、存放位置坐标、危害等级和生命周期状态。
+ * 对应数据库表 t_waste_info。
+ *
+ * <p>状态流转说明：
+ * <ul>
+ *   <li>1-待处置：发布后的初始状态，公开市场可见</li>
+ *   <li>2-处置中：已有处置企业提交方案并确认</li>
+ *   <li>3-已处置：处置完成</li>
+ *   <li>0-已下架：产生企业主动下架</li>
+ * </ul>
+ *
+ * @author solid-waste
  */
 @Data
 @EqualsAndHashCode(callSuper = true)

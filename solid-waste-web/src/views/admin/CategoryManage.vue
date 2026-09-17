@@ -73,6 +73,14 @@
 </template>
 
 <script setup>
+/**
+ * 分类管理页面 —— 管理固废三级分类体系
+ *
+ * 功能：
+ * - 分类列表：展示分类名称、编码、层级、排序号
+ * - 新增/编辑：树形选择父级分类、设置层级(1-3)、排序号
+ * - 删除：弹窗确认后删除
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getCategoryList, addCategory, updateCategory, deleteCategory } from '@/api/admin'
@@ -81,14 +89,32 @@ import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 保存按钮加载状态 */
 const saving = ref(false)
+
+/** 分类表格数据 */
 const tableData = ref([])
+
+/** 分类树数据 —— 用于父级分类选择器 */
 const treeData = ref([])
 
+/** 新增/编辑弹窗 */
 const dialogVisible = ref(false)
 const isEdit = ref(false)
-const catForm = reactive({ id: null, categoryName: '', categoryCode: '', parentId: null, level: 1, sortOrder: 0, description: '' })
+
+/** 分类表单数据 */
+const catForm = reactive({
+  id: null,
+  categoryName: '',  // 分类名称
+  categoryCode: '',  // 分类编码
+  parentId: null,    // 父级分类 ID
+  level: 1,          // 层级 1-3
+  sortOrder: 0,      // 排序号
+  description: ''    // 描述
+})
 
 onMounted(() => { loadData() })
 

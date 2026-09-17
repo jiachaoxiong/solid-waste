@@ -49,6 +49,15 @@
 </template>
 
 <script setup>
+/**
+ * 固废市场页面 —— 浏览和筛选京津冀地区发布的固废信息
+ *
+ * 功能：
+ * - 多条件筛选：固废名称关键词、固废分类、所在城市
+ * - 分页列表展示
+ * - 支持从 Portal 首页携带筛选参数跳转
+ * - 点击行跳转到固废详情页
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getWasteList } from '@/api/public'
@@ -58,19 +67,31 @@ import EmptyState from '@/components/EmptyState.vue'
 
 const route = useRoute()
 const router = useRouter()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 表格数据 */
 const tableData = ref([])
 
+/** 京津冀城市列表 —— 用于城市筛选下拉 */
 const cities = ['北京市', '天津市', '石家庄市', '唐山市', '保定市', '邯郸市', '廊坊市', '沧州市', '邢台市', '衡水市', '秦皇岛市', '张家口市', '承德市']
 
+/** 固废分类列表 */
 const categories = ref([
   { id: 1, name: '工业固废' }, { id: 7, name: '建筑垃圾' },
   { id: 11, name: '生活垃圾' }, { id: 14, name: '危险废物' }
 ])
 
+/** 筛选条件 —— 双向绑定到筛选表单 */
 const filters = reactive({ keyword: '', categoryId: null, city: '' })
+
+/** 分页参数 */
 const pagination = reactive({ page: 1, size: 10, total: 0 })
 
+/**
+ * 页面挂载时初始化：从路由 query 参数读取初始筛选条件，然后加载数据
+ */
 onMounted(() => {
   if (route.query.keyword) filters.keyword = route.query.keyword
   if (route.query.categoryId) filters.categoryId = Number(route.query.categoryId)
@@ -78,6 +99,9 @@ onMounted(() => {
   loadData()
 })
 
+/**
+ * 加载固废列表数据 —— 调用公开 API，合并筛选条件和分页参数
+ */
 async function loadData() {
   loading.value = true
   try {
@@ -88,7 +112,10 @@ async function loadData() {
   finally { loading.value = false }
 }
 
+/** 执行搜索 —— 重置到第一页并重新加载 */
 function doSearch() { pagination.page = 1; loadData() }
+
+/** 跳转到固废详情页 */
 function goDetail(row) { router.push(`/waste/${row.id}`) }
 </script>
 

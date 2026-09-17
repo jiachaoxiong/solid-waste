@@ -1,3 +1,6 @@
+/**
+ * 产生企业 API 模块 —— 企业信息、固废发布与管理、订单确认与评价
+ */
 import request from '../utils/request'
 
 /** 获取企业信息 */

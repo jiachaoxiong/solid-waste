@@ -49,9 +49,25 @@ public class RouteServiceImpl implements RouteService {
     private static final long ROUTE_CACHE_TTL_HOURS = 24;
     private static final double COST_PER_KM = 8.0; // 每公里运输成本8元
 
+    /**
+     * 计算运输路线（Redis缓存优先）
+     * <p>
+     * 处理流程：
+     * <ol>
+     *   <li>构建缓存Key：route:{起点经度}:{起点纬度}:{终点经度}:{终点纬度}</li>
+     *   <li>查询Redis缓存，命中则直接返回（标记 fromCache=true）</li>
+     *   <li>缓存未命中则使用Haversine公式计算球面距离</li>
+     *   <li>估算运输时间（默认平均速度60km/h）和成本（默认8元/km）</li>
+     *   <li>持久化路线数据到MySQL</li>
+     *   <li>写入Redis缓存（TTL=24小时）</li>
+     * </ol>
+     *
+     * @param query 路线查询参数，包含起终点经纬度
+     * @return 路线结果，含距离(km)、预估时间(h)、预估成本(元)、是否来自缓存
+     */
     @Override
     public RouteResultVO calculateRoute(RouteQueryDTO query) {
-        // 1. 构建Redis缓存Key
+        // 1. 构建Redis缓存Key：route:{lng}:{lat}:{lng}:{lat}
         String cacheKey = String.format("%s%s:%s:%s:%s",
                 ROUTE_KEY_PREFIX,
                 query.getOriginLng(), query.getOriginLat(),
@@ -104,6 +120,20 @@ public class RouteServiceImpl implements RouteService {
         return result;
     }
 
+    /**
+     * 根据订单ID计算运输路线
+     * <p>
+     * 自动从订单关联数据中提取起终点：
+     * <ul>
+     *   <li>起点：固废存放位置的经纬度坐标</li>
+     *   <li>终点：处置企业地址的经纬度坐标</li>
+     * </ul>
+     * 计算完成后将路线信息（距离、成本）回填到订单记录中。
+     *
+     * @param orderId 处置订单ID
+     * @return 路线计算结果
+     * @throws RuntimeException 如果订单不存在
+     */
     @Override
     public RouteResultVO calculateRouteByOrder(Long orderId) {
         DisposalOrder order = orderMapper.selectById(orderId);

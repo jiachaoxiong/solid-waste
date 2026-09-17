@@ -5,7 +5,14 @@ import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import org.apache.ibatis.annotations.Mapper;
 
 /**
- * 产生企业Mapper
+ * 产生企业 Mapper
+ * <p>
+ * 继承 MyBatis-Plus BaseMapper，自动获得基本的 CRUD 方法。
+ * 用于操作 t_producer_enterprise 表，管理固废产生企业的注册信息。
+ * <p>
+ * @Mapper 注解标识为 MyBatis Mapper 接口，Spring Boot 启动时自动扫描并注册。
+ *
+ * @see com.solidwaste.enterprise.entity.ProducerEnterprise 对应的实体类
  */
 @Mapper
 public interface ProducerEnterpriseMapper extends BaseMapper<ProducerEnterprise> {

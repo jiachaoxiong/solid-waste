@@ -79,6 +79,12 @@
 </template>
 
 <script setup>
+/**
+ * 处置企业信息管理 —— 编辑企业基本信息和处置能力
+ *
+ * 功能：编辑企业名称、信用代码、所在城市、处置方式(多选)、
+ * 固废类型(多选)、年处置能力、地址、联系方式、简介
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getEnterpriseInfo, updateEnterprise } from '../../api/disposer'
@@ -86,12 +92,20 @@ import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 
 const authStore = useAuthStore()
+
+/** 表单引用 */
 const formRef = ref(null)
+
+/** 页面加载状态 */
 const loading = ref(false)
+
+/** 保存按钮加载状态 */
 const saving = ref(false)
 
+/** 京津冀城市列表 */
 const cities = ['北京市','天津市','石家庄市','唐山市','保定市','邯郸市','廊坊市','沧州市','邢台市','衡水市','秦皇岛市','张家口市','承德市']
 
+/** 企业信息表单数据 */
 const form = reactive({
   name: '', creditCode: '', city: '', disposalMethod: [], wasteTypes: [],
   annualCapacity: null, address: '', contactPerson: '', contactPhone: '', description: ''

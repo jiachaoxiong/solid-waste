@@ -77,6 +77,11 @@
 </template>
 
 <script setup>
+/**
+ * 产生企业信息管理 —— 编辑企业基本信息
+ *
+ * 功能：加载/编辑企业名称、信用代码、行业类型、所在城市、地址、联系方式、简介
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getEnterpriseInfo, updateEnterprise } from '../../api/producer'
@@ -84,10 +89,17 @@ import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
 
 const authStore = useAuthStore()
+
+/** 表单引用 —— 用于表单验证 */
 const formRef = ref(null)
+
+/** 页面加载状态 */
 const loading = ref(false)
+
+/** 保存按钮加载状态 */
 const saving = ref(false)
 
+/** 企业信息表单数据 */
 const form = reactive({
   name: '',
   creditCode: '',

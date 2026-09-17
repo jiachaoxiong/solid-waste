@@ -50,14 +50,30 @@
 </template>
 
 <script setup>
+/**
+ * 门户布局 —— 公开页面的外层容器
+ *
+ * 包含：
+ * - 顶部导航栏：Logo、路由链接、用户下拉菜单/登录注册按钮、主题切换
+ * - 主内容区：router-view 渲染子路由页面
+ * - 底部版权信息
+ * - AI 客服悬浮组件
+ */
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/useAuthStore'
 import AiChatWidget from '@/views/components/AiChatWidget.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 
+/** 路由实例 —— 用于编程式导航 */
 const router = useRouter()
+
+/** 认证状态管理 —— 判断登录状态和角色 */
 const authStore = useAuthStore()
 
+/**
+ * 用户下拉菜单命令处理
+ * @param {string} command logout 退出登录 | dashboard 进入对应角色后台
+ */
 function handleUserCmd(command) {
   if (command === 'logout') {
     authStore.logout()

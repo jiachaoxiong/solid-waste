@@ -36,6 +36,15 @@ public class WasteServiceImpl implements WasteService {
     private final WasteCategoryMapper categoryMapper;
     private final ProducerEnterpriseMapper producerEnterpriseMapper;
 
+    /**
+     * 发布固废信息
+     * <p>
+     * 将DTO属性复制到实体，设置生产者ID、初始状态为「待处置」（status=1），
+     * 记录发布时间后插入数据库。使用事务保证数据一致性。
+     *
+     * @param producerId 产生企业ID
+     * @param dto        固废发布请求
+     */
     @Override
     @Transactional
     public void publish(Long producerId, WastePublishDTO dto) {
@@ -47,6 +56,16 @@ public class WasteServiceImpl implements WasteService {
         wasteInfoMapper.insert(wasteInfo);
     }
 
+    /**
+     * 修改固废信息
+     * <p>
+     * 先校验固废是否存在，再将DTO属性复制到实体（忽略id、producerId、createTime、status、publishTime等不可修改字段），
+     * 最后更新数据库。
+     *
+     * @param wasteId 固废信息ID
+     * @param dto     修改后的固废信息
+     * @throws BusinessException 如果固废信息不存在
+     */
     @Override
     @Transactional
     public void update(Long wasteId, WastePublishDTO dto) {
@@ -54,10 +73,19 @@ public class WasteServiceImpl implements WasteService {
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
         }
+        // 忽略不可修改字段：id、producerId、createTime、status、publishTime
         BeanUtil.copyProperties(dto, wasteInfo, "id", "producerId", "createTime", "status", "publishTime");
         wasteInfoMapper.updateById(wasteInfo);
     }
 
+    /**
+     * 下架固废信息
+     * <p>
+     * 将固废状态设为「已下架」（status=0），下架后不再在公开市场展示。
+     *
+     * @param wasteId 固废信息ID
+     * @throws BusinessException 如果固废信息不存在
+     */
     @Override
     @Transactional
     public void offline(Long wasteId) {
@@ -65,10 +93,24 @@ public class WasteServiceImpl implements WasteService {
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
         }
-        wasteInfo.setStatus(0);
+        wasteInfo.setStatus(0); // 已下架
         wasteInfoMapper.updateById(wasteInfo);
     }
 
+    /**
+     * 分页查询固废列表（多维筛选）
+     * <p>
+     * ★ 核心查询方法，利用数据库索引优化性能：
+     * <ul>
+     *   <li>idx_status：按状态筛选（主索引）</li>
+     *   <li>idx_category：按分类筛选，父级分类自动展开包含所有子分类</li>
+     *   <li>idx_publish_time：按发布时间倒序排列</li>
+     * </ul>
+     * 查询结果自动填充关联的产生企业信息和分类名称。
+     *
+     * @param query 查询条件，包含分页参数和多维筛选条件
+     * @return 分页结果，WasteDetailVO包含固废详情及关联的企业和分类信息
+     */
     @Override
     public PageResult<WasteDetailVO> queryList(WasteQueryDTO query) {
         // 构建查询条件（按索引顺序编写WHERE，使用覆盖索引避免回表）
@@ -161,8 +203,19 @@ public class WasteServiceImpl implements WasteService {
         return PageResult.of(resultPage.getTotal(), query.getPage(), query.getSize(), voList);
     }
 
+    /**
+     * 查询固废详情
+     * <p>
+     * 根据固废ID查询完整信息，自动填充关联的产生企业信息（名称、地址、电话、城市、信用代码）
+     * 和固废分类名称。
+     *
+     * @param wasteId 固废信息ID
+     * @return 固废详情VO，包含企业和分类关联信息
+     * @throws BusinessException 如果固废信息不存在
+     */
     @Override
     public WasteDetailVO getDetail(Long wasteId) {
+        // 查询固废基础信息
         WasteInfo wasteInfo = wasteInfoMapper.selectById(wasteId);
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
@@ -174,7 +227,7 @@ public class WasteServiceImpl implements WasteService {
         if (category != null) {
             vo.setCategoryName(category.getCategoryName());
         }
-        // 填充企业名称和所在城市
+        // 填充企业名称、地址、城市、联系电话等企业信息
         if (wasteInfo.getProducerId() != null) {
             ProducerEnterprise enterprise = producerEnterpriseMapper.selectById(wasteInfo.getProducerId());
             if (enterprise != null) {
@@ -190,12 +243,23 @@ public class WasteServiceImpl implements WasteService {
         return vo;
     }
 
+    /**
+     * 查询指定产生企业的固废列表（分页）
+     * <p>
+     * 排除已下架的固废（status != 0），按发布时间倒序排列。
+     * 用于产生企业后台管理自己的固废列表。
+     *
+     * @param producerId 产生企业ID
+     * @param page       当前页码
+     * @param size       每页大小
+     * @return 分页结果
+     */
     @Override
     public PageResult<WasteInfo> queryByProducer(Long producerId, Integer page, Integer size) {
         Page<WasteInfo> pageParam = new Page<>(page, size);
         LambdaQueryWrapper<WasteInfo> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(WasteInfo::getProducerId, producerId)
-               .ne(WasteInfo::getStatus, 0)  // 排除已下架
+               .ne(WasteInfo::getStatus, 0)  // 排除已下架的固废（status=0）
                .orderByDesc(WasteInfo::getPublishTime);
         Page<WasteInfo> resultPage = wasteInfoMapper.selectPage(pageParam, wrapper);
         return PageResult.of(resultPage.getTotal(), page, size, resultPage.getRecords());

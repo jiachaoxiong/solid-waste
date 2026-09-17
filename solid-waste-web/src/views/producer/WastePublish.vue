@@ -75,6 +75,12 @@
 </template>
 
 <script setup>
+/**
+ * 发布固废页面 —— 产生企业发布新的固废信息
+ *
+ * 表单字段：固废名称、分类、数量(吨)、危害等级、所在城市、存放地址、成分、备注
+ * 提交成功后跳转到我的固废列表页
+ */
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -84,9 +90,14 @@ import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
+
+/** 表单引用 */
 const formRef = ref(null)
+
+/** 提交按钮加载状态 */
 const submitting = ref(false)
 
+/** 固废分类列表 */
 const categories = ref([
   { id: 1, name: '工业固废' },
   { id: 7, name: '建筑垃圾' },

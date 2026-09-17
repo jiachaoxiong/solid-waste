@@ -64,6 +64,12 @@
 </template>
 
 <script setup>
+/**
+ * 管理后台布局 —— 侧边栏 + 顶栏 + 主内容区
+ *
+ * 侧边栏：可折叠，包含数据大屏、企业审核、分类管理、知识库管理
+ * 顶栏：面包屑、主题切换、用户下拉（返回前台/退出登录）
+ */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -75,9 +81,17 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+
+/** 当前激活的菜单项 —— 根据路由路径高亮对应侧边栏 */
 const activeMenu = computed(() => route.path)
+
+/** 侧边栏宽度 —— 折叠时 64px，展开时 220px */
 const sidebarWidth = computed(() => appStore.sidebarCollapsed ? '64px' : '220px')
 
+/**
+ * 顶栏用户下拉命令处理
+ * @param {string} command logout 退出登录 | portal 返回前台首页
+ */
 function handleCmd(command) {
   if (command === 'logout') authStore.logout()
   else if (command === 'portal') router.push('/')

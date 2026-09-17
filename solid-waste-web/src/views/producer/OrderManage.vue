@@ -87,6 +87,16 @@
 </template>
 
 <script setup>
+/**
+ * 产生企业订单管理 —— 查看和管理固废处置订单
+ *
+ * 功能：
+ * - 按状态筛选：待确认、已确认、运输中、处置中、已完成、已取消
+ * - 确认处置方案（状态 1→2）
+ * - 确认完成并评价（状态 3/4→5）
+ * - 订单详情弹窗
+ * - 分页
+ */
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { confirmOrder, completeOrder } from '../../api/producer'
@@ -97,19 +107,31 @@ import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 完成操作加载状态 */
 const completing = ref(false)
+
+/** 订单列表数据 */
 const tableData = ref([])
+
+/** 分页参数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+
+/** 订单状态筛选 */
 const statusFilter = ref('')
 
+/** 评价弹窗 */
 const rateVisible = ref(false)
-const rating = ref(0)
-const remark = ref('')
-const currentRow = ref(null)
+const rating = ref(0)       // 评分 1-5
+const remark = ref('')      // 评价文字
+const currentRow = ref(null) // 当前操作的订单
 
+/** 订单详情弹窗 */
 const detailVisible = ref(false)
 const currentOrder = ref(null)
 

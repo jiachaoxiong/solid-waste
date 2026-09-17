@@ -68,6 +68,16 @@
 </template>
 
 <script setup>
+/**
+ * 我的固废页面 —— 管理已发布的固废信息
+ *
+ * 功能：
+ * - 列表展示已发布/已下架的固废
+ * - 编辑固废信息（名称、数量、存放地址、备注）
+ * - 下架固废（确认弹窗）
+ * - 分页
+ * - 跳转到发布固废页面
+ */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getMyWaste, updateWaste, offlineWaste } from '../../api/producer'
@@ -77,14 +87,25 @@ import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 列表加载状态 */
 const loading = ref(false)
+
+/** 更新按钮加载状态 */
 const updating = ref(false)
+
+/** 固废列表数据 */
 const tableData = ref([])
+
+/** 分页参数 */
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 
+/** 编辑弹窗可见性 */
 const editVisible = ref(false)
+
+/** 编辑表单数据 */
 const editForm = reactive({ id: null, wasteName: '', quantity: 0, storageAddress: '', description: '' })
 
 onMounted(() => { loadData() })

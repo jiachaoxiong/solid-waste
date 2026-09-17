@@ -68,6 +68,18 @@
 </template>
 
 <script setup>
+/**
+ * 企业详情页面 —— 展示企业基本信息和处置能力
+ *
+ * 路由参数：
+ * - type：企业类型（producer 产生企业 | disposer 处置企业）
+ * - id：企业 ID
+ *
+ * 页面内容：
+ * - 企业基本信息（名称、类型、信用代码、行业类型、地址、联系方式）
+ * - 处置企业额外展示：可处置固废类型、年处置能力、处置方式、资质
+ * - 产生企业额外展示：该企业已发布的固废列表
+ */
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getWasteList } from '../api/public'
@@ -75,14 +87,21 @@ import request from '../utils/request'
 import PageHeader from '@/components/PageHeader.vue'
 
 const route = useRoute()
+
+/** 页面加载状态 */
 const loading = ref(false)
+
+/** 企业详情数据 */
 const enterprise = ref(null)
+
+/** 该企业发布的固废列表（仅产生企业） */
 const wasteList = ref([])
 
+/** 挂载时根据路由参数加载企业详情，产生企业同时加载其固废列表 */
 onMounted(async () => {
   loading.value = true
   try {
-    const typeName = route.params.type
+    const typeName = route.params.type  // 'producer' | 'disposer'
     const id = route.params.id
 
     // 获取企业详情
