@@ -1,0 +1,319 @@
+# Phase 1 补丁：Spring Boot 3.4.7 -> 3.5.16 + MyBatis-Plus 3.5.5 -> 3.5.17
+#
+# 状态：已在真实工程上验证 —— mvn test 全 10 模块 BUILD SUCCESS，160/160 测试通过。
+#       本补丁是已应用到工作区的改动的可移植形式，供在干净克隆或其他环境复用/评审。
+#
+# 应用方式（仓库根目录执行）：
+#     git apply docs/patches/phase1-boot35-mp3517.patch
+#
+# 内容：
+#   pom.xml                                    版本号 + 新增 mybatis-plus-jsqlparser 依赖 + 修正 U.TF-8 笔误
+#   9 个测试文件                                20 处 Mockito 无类型见证匹配器（MP 3.5.17 新增 Collection 重载导致歧义）
+#   WasteServiceImplTest.java                  预热 TableInfo，修复 MP 3.5.9+ 的 lambda cache 回归
+#
+# 注意：本仓库的 src/test/ 目录尚未被 git 跟踪，因此这些测试文件在 git 中属于"新文件"，
+#       应用本补丁后请记得 git add 它们（否则 160 个测试不会进入版本库）。
+#
+# 应用后请执行：mvn -B clean test
+#diff --git a/pom.xml b/pom.xml
+index 4fda194..200cecb 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -26,15 +26,15 @@
+ 
+     <properties>
+         <java.version>17</java.version>
+-        <spring-boot.version>3.4.7</spring-boot.version>
+-        <mybatis-plus.version>3.5.5</mybatis-plus.version>
++        <spring-boot.version>3.5.16</spring-boot.version>
++        <mybatis-plus.version>3.5.17</mybatis-plus.version>
+         <hutool.version>5.8.24</hutool.version>
+         <jwt.version>0.12.3</jwt.version>
+         <knife4j.version>4.4.0</knife4j.version>
+         <spring-ai.version>1.1.6</spring-ai.version>
+         <maven.compiler.source>17</maven.compiler.source>
+         <maven.compiler.target>17</maven.compiler.target>
+-        <project.build.sourceEncoding>U.TF-8</project.build.sourceEncoding>
++        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+     </properties>
+ 
+     <dependencyManagement>
+@@ -53,6 +53,12 @@
+                 <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+                 <version>${mybatis-plus.version}</version>
+             </dependency>
++            <!-- MyBatis-Plus JSqlParser 适配模块：3.5.9+ 起分页插件 PaginationInnerInterceptor 由它提供 -->
++            <dependency>
++                <groupId>com.baomidou</groupId>
++                <artifactId>mybatis-plus-jsqlparser</artifactId>
++                <version>${mybatis-plus.version}</version>
++            </dependency>
+             <!-- Hutool 工具集 -->
+             <dependency>
+                 <groupId>cn.hutool</groupId>
+@@ -106,6 +112,14 @@
+             <groupId>org.springframework.boot</groupId>
+             <artifactId>spring-boot-starter-web</artifactId>
+         </dependency>
++        <!-- MyBatis-Plus 分页运行时必需（所有模块统一引入）：
++             3.5.9 起 PaginationInnerInterceptor 已从 mybatis-plus-extension 移入 mybatis-plus-jsqlparser，
++             该模块在 mybatis-plus 聚合包中标记为 optional、不会传递进来，必须显式声明，
++             否则 MybatisPlusConfig 编译失败、分页运行时报 NoClassDefFoundError。 -->
++        <dependency>
++            <groupId>com.baomidou</groupId>
++            <artifactId>mybatis-plus-jsqlparser</artifactId>
++        </dependency>
+     </dependencies>
+ 
+     <build>
+diff --git a/solid-waste-ai/src/test/java/com/solidwaste/ai/knowledge/impl/KnowledgeServiceImplTest.java b/solid-waste-ai/src/test/java/com/solidwaste/ai/knowledge/impl/KnowledgeServiceImplTest.java
+index 3f3bd62..70ccd48 100644
+--- a/solid-waste-ai/src/test/java/com/solidwaste/ai/knowledge/impl/KnowledgeServiceImplTest.java
++++ b/solid-waste-ai/src/test/java/com/solidwaste/ai/knowledge/impl/KnowledgeServiceImplTest.java
+@@ -234,7 +234,7 @@ class KnowledgeServiceImplTest {
+                     .hasMessage("知识库不存在");
+ 
+             // 验证没有进行后续处理
+-            verify(docMapper, never()).insert(any());
++            verify(docMapper, never()).insert(any(KnowledgeDocument.class));
+             verify(vectorStore, never()).add(anyList());
+         }
+     }
+diff --git a/solid-waste-auth/src/test/java/com/solidwaste/auth/service/impl/AuthServiceImplTest.java b/solid-waste-auth/src/test/java/com/solidwaste/auth/service/impl/AuthServiceImplTest.java
+index e6a774c..d990a13 100644
+--- a/solid-waste-auth/src/test/java/com/solidwaste/auth/service/impl/AuthServiceImplTest.java
++++ b/solid-waste-auth/src/test/java/com/solidwaste/auth/service/impl/AuthServiceImplTest.java
+@@ -238,7 +238,7 @@ class AuthServiceImplTest {
+                     .hasMessage("用户名已存在");
+ 
+             // 不应插入数据
+-            verify(userMapper, never()).insert(any());
++            verify(userMapper, never()).insert(any(User.class));
+         }
+     }
+ 
+diff --git a/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalProductServiceImplTest.java b/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalProductServiceImplTest.java
+index d2ad960..70092ec 100644
+--- a/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalProductServiceImplTest.java
++++ b/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalProductServiceImplTest.java
+@@ -185,7 +185,7 @@ class DisposalProductServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("产品不存在");
+ 
+-            verify(productMapper, never()).updateById(any());
++            verify(productMapper, never()).updateById(any(DisposalProduct.class));
+         }
+     }
+ 
+@@ -228,7 +228,7 @@ class DisposalProductServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("产品不存在");
+ 
+-            verify(productMapper, never()).updateById(any());
++            verify(productMapper, never()).updateById(any(DisposalProduct.class));
+         }
+     }
+ }
+diff --git a/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalServiceImplTest.java b/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalServiceImplTest.java
+index 3258d40..9d111c5 100644
+--- a/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalServiceImplTest.java
++++ b/solid-waste-disposal/src/test/java/com/solidwaste/disposal/service/impl/DisposalServiceImplTest.java
+@@ -224,7 +224,7 @@ class DisposalServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("该固废信息已失效或已被接单");
+ 
+-            verify(orderMapper, never()).insert(any());
++            verify(orderMapper, never()).insert(any(DisposalOrder.class));
+         }
+ 
+         @Test
+@@ -251,7 +251,7 @@ class DisposalServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("请先完善企业信息");
+ 
+-            verify(orderMapper, never()).insert(any());
++            verify(orderMapper, never()).insert(any(DisposalOrder.class));
+         }
+     }
+ 
+@@ -362,7 +362,7 @@ class DisposalServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("无权操作此订单");
+ 
+-            verify(orderMapper, never()).updateById(any());
++            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+         }
+ 
+         @Test
+@@ -485,7 +485,7 @@ class DisposalServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("订单当前状态不可取消");
+ 
+-            verify(orderMapper, never()).updateById(any());
++            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+         }
+     }
+ 
+diff --git a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/controller/AdminEnterpriseControllerTest.java b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/controller/AdminEnterpriseControllerTest.java
+index d270373..24ab921 100644
+--- a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/controller/AdminEnterpriseControllerTest.java
++++ b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/controller/AdminEnterpriseControllerTest.java
+@@ -166,7 +166,7 @@ class AdminEnterpriseControllerTest {
+                     .andExpect(jsonPath("$.code").value(200));
+ 
+             // 验证审核状态已更新为"已通过"
+-            verify(producerMapper, times(1)).updateById(argThat(entity ->
++            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
+                     entity.getAuditStatus() == 1
+             ));
+         }
+@@ -190,7 +190,7 @@ class AdminEnterpriseControllerTest {
+                     .andExpect(jsonPath("$.code").value(200));
+ 
+             // 验证处置企业审核状态已更新
+-            verify(disposerMapper, times(1)).updateById(argThat(entity ->
++            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
+                     entity.getAuditStatus() == 1
+             ));
+         }
+@@ -212,7 +212,7 @@ class AdminEnterpriseControllerTest {
+                     .andExpect(jsonPath("$.code").value(200));
+ 
+             // 验证审核状态已更新为"已驳回"
+-            verify(producerMapper, times(1)).updateById(argThat(entity ->
++            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
+                     entity.getAuditStatus() == 2
+             ));
+         }
+@@ -233,7 +233,7 @@ class AdminEnterpriseControllerTest {
+                     .andExpect(status().isOk())
+                     .andExpect(jsonPath("$.code").value(200));
+ 
+-            verify(disposerMapper, times(1)).updateById(argThat(entity ->
++            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
+                     entity.getAuditStatus() == 2
+             ));
+         }
+@@ -253,8 +253,8 @@ class AdminEnterpriseControllerTest {
+                     .andExpect(jsonPath("$.code").value(200));
+ 
+             // 验证没有执行任何更新操作
+-            verify(producerMapper, never()).updateById(any());
+-            verify(disposerMapper, never()).updateById(any());
++            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
++            verify(disposerMapper, never()).updateById(any(DisposerEnterprise.class));
+         }
+     }
+ 
+diff --git a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/DisposerEnterpriseServiceImplTest.java b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/DisposerEnterpriseServiceImplTest.java
+index e31610f..c48bbf2 100644
+--- a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/DisposerEnterpriseServiceImplTest.java
++++ b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/DisposerEnterpriseServiceImplTest.java
+@@ -173,7 +173,7 @@ class DisposerEnterpriseServiceImplTest {
+             assertThat(updated.getEnterpriseName()).isEqualTo("北京绿源环保处置集团（更名）");
+ 
+             // 验证没有执行 insert
+-            verify(disposerMapper, never()).insert(any());
++            verify(disposerMapper, never()).insert(any(DisposerEnterprise.class));
+         }
+     }
+ 
+diff --git a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/ProducerEnterpriseServiceImplTest.java b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/ProducerEnterpriseServiceImplTest.java
+index aa3836c..a426818 100644
+--- a/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/ProducerEnterpriseServiceImplTest.java
++++ b/solid-waste-enterprise/src/test/java/com/solidwaste/enterprise/service/impl/ProducerEnterpriseServiceImplTest.java
+@@ -134,7 +134,7 @@ class ProducerEnterpriseServiceImplTest {
+             assertThat(inserted.getIndustryType()).isEqualTo("化工");
+ 
+             // 验证没有执行 update
+-            verify(producerMapper, never()).updateById(any());
++            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
+         }
+ 
+         /**
+@@ -164,7 +164,7 @@ class ProducerEnterpriseServiceImplTest {
+             assertThat(updated.getEnterpriseName()).isEqualTo("北京化工集团（更名）");
+ 
+             // 验证没有执行 insert
+-            verify(producerMapper, never()).insert(any());
++            verify(producerMapper, never()).insert(any(ProducerEnterprise.class));
+         }
+     }
+ 
+diff --git a/solid-waste-transport/src/test/java/com/solidwaste/transport/service/impl/RouteServiceImplTest.java b/solid-waste-transport/src/test/java/com/solidwaste/transport/service/impl/RouteServiceImplTest.java
+index bf0ceba..73afffc 100644
+--- a/solid-waste-transport/src/test/java/com/solidwaste/transport/service/impl/RouteServiceImplTest.java
++++ b/solid-waste-transport/src/test/java/com/solidwaste/transport/service/impl/RouteServiceImplTest.java
+@@ -94,7 +94,7 @@ class RouteServiceImplTest {
+             assertThat(result.getFromCache()).isTrue();
+ 
+             // 验证未执行数据库插入（因为缓存命中）
+-            verify(routeMapper, never()).insert(any());
++            verify(routeMapper, never()).insert(any(TransportRoute.class));
+         }
+ 
+         @Test
+diff --git a/solid-waste-waste/src/test/java/com/solidwaste/waste/service/impl/WasteServiceImplTest.java b/solid-waste-waste/src/test/java/com/solidwaste/waste/service/impl/WasteServiceImplTest.java
+index 3383898..6a4d00d 100644
+--- a/solid-waste-waste/src/test/java/com/solidwaste/waste/service/impl/WasteServiceImplTest.java
++++ b/solid-waste-waste/src/test/java/com/solidwaste/waste/service/impl/WasteServiceImplTest.java
+@@ -1,6 +1,8 @@
+ package com.solidwaste.waste.service.impl;
+ 
++import com.baomidou.mybatisplus.core.MybatisConfiguration;
+ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
++import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+ import com.solidwaste.common.BusinessException;
+ import com.solidwaste.common.PageResult;
+@@ -13,6 +15,8 @@ import com.solidwaste.waste.entity.WasteCategory;
+ import com.solidwaste.waste.entity.WasteInfo;
+ import com.solidwaste.waste.mapper.WasteCategoryMapper;
+ import com.solidwaste.waste.mapper.WasteInfoMapper;
++import org.apache.ibatis.builder.MapperBuilderAssistant;
++import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Nested;
+ import org.junit.jupiter.api.Test;
+@@ -56,6 +60,23 @@ class WasteServiceImplTest {
+     @InjectMocks
+     private WasteServiceImpl wasteService;
+ 
++    /**
++     * 预热 MyBatis-Plus 的实体元信息（TableInfo / lambda 缓存）。
++     * <p>
++     * MyBatis-Plus 3.5.9 起，嵌套 lambda 条件（如 queryList 中的
++     * {@code and(w -> w.in(WasteInfo::getCategoryId, ...))}）要求该实体已注册 TableInfo，
++     * 否则 {@code AbstractLambdaWrapper} 会抛出
++     * {@code MybatisPlusException: can not find lambda cache for this entity}。
++     * 纯 Mockito 单测不经过 MyBatis 启动流程，故在此手动初始化。
++     */
++    @BeforeAll
++    static void initMybatisPlusTableInfo() {
++        MapperBuilderAssistant assistant =
++                new MapperBuilderAssistant(new MybatisConfiguration(), "");
++        TableInfoHelper.initTableInfo(assistant, WasteInfo.class);
++        TableInfoHelper.initTableInfo(assistant, WasteCategory.class);
++    }
++
+     // ==================== 发布固废测试 ====================
+ 
+     @Nested
+@@ -166,7 +187,7 @@ class WasteServiceImplTest {
+                     .hasMessage("固废信息不存在");
+ 
+             // 验证未执行更新操作
+-            verify(wasteInfoMapper, never()).updateById(any());
++            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+         }
+ 
+         @Test
+@@ -240,7 +261,7 @@ class WasteServiceImplTest {
+                     .isInstanceOf(BusinessException.class)
+                     .hasMessage("固废信息不存在");
+ 
+-            verify(wasteInfoMapper, never()).updateById(any());
++            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+         }
+     }
+ 

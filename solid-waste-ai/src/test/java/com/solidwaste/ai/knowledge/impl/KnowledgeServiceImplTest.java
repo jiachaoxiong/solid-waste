@@ -234,7 +234,7 @@ class KnowledgeServiceImplTest {
                     .hasMessage("知识库不存在");
 
             // 验证没有进行后续处理
-            verify(docMapper, never()).insert(any());
+            verify(docMapper, never()).insert(any(KnowledgeDocument.class));
             verify(vectorStore, never()).add(anyList());
         }
     }

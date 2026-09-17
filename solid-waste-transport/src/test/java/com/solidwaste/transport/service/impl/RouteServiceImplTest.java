@@ -94,7 +94,7 @@ class RouteServiceImplTest {
             assertThat(result.getFromCache()).isTrue();
 
             // 验证未执行数据库插入（因为缓存命中）
-            verify(routeMapper, never()).insert(any());
+            verify(routeMapper, never()).insert(any(TransportRoute.class));
         }
 
         @Test

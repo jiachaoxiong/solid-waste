@@ -238,7 +238,7 @@ class AuthServiceImplTest {
                     .hasMessage("用户名已存在");
 
             // 不应插入数据
-            verify(userMapper, never()).insert(any());
+            verify(userMapper, never()).insert(any(User.class));
         }
     }
 

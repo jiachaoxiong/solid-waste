@@ -224,7 +224,7 @@ class DisposalServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("该固废信息已失效或已被接单");
 
-            verify(orderMapper, never()).insert(any());
+            verify(orderMapper, never()).insert(any(DisposalOrder.class));
         }
 
         @Test
@@ -251,7 +251,7 @@ class DisposalServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("请先完善企业信息");
 
-            verify(orderMapper, never()).insert(any());
+            verify(orderMapper, never()).insert(any(DisposalOrder.class));
         }
     }
 
@@ -362,7 +362,7 @@ class DisposalServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("无权操作此订单");
 
-            verify(orderMapper, never()).updateById(any());
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
         }
 
         @Test
@@ -485,7 +485,7 @@ class DisposalServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("订单当前状态不可取消");
 
-            verify(orderMapper, never()).updateById(any());
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
         }
     }
 

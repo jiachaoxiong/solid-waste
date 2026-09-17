@@ -1,6 +1,8 @@
 package com.solidwaste.waste.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
@@ -13,6 +15,8 @@ import com.solidwaste.waste.entity.WasteCategory;
 import com.solidwaste.waste.entity.WasteInfo;
 import com.solidwaste.waste.mapper.WasteCategoryMapper;
 import com.solidwaste.waste.mapper.WasteInfoMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -55,6 +59,23 @@ class WasteServiceImplTest {
 
     @InjectMocks
     private WasteServiceImpl wasteService;
+
+    /**
+     * 预热 MyBatis-Plus 的实体元信息（TableInfo / lambda 缓存）。
+     * <p>
+     * MyBatis-Plus 3.5.9 起，嵌套 lambda 条件（如 queryList 中的
+     * {@code and(w -> w.in(WasteInfo::getCategoryId, ...))}）要求该实体已注册 TableInfo，
+     * 否则 {@code AbstractLambdaWrapper} 会抛出
+     * {@code MybatisPlusException: can not find lambda cache for this entity}。
+     * 纯 Mockito 单测不经过 MyBatis 启动流程，故在此手动初始化。
+     */
+    @BeforeAll
+    static void initMybatisPlusTableInfo() {
+        MapperBuilderAssistant assistant =
+                new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, WasteInfo.class);
+        TableInfoHelper.initTableInfo(assistant, WasteCategory.class);
+    }
 
     // ==================== 发布固废测试 ====================
 
@@ -166,7 +187,7 @@ class WasteServiceImplTest {
                     .hasMessage("固废信息不存在");
 
             // 验证未执行更新操作
-            verify(wasteInfoMapper, never()).updateById(any());
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
         }
 
         @Test
@@ -240,7 +261,7 @@ class WasteServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("固废信息不存在");
 
-            verify(wasteInfoMapper, never()).updateById(any());
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
         }
     }
 

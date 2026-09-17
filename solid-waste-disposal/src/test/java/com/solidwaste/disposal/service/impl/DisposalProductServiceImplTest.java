@@ -185,7 +185,7 @@ class DisposalProductServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("产品不存在");
 
-            verify(productMapper, never()).updateById(any());
+            verify(productMapper, never()).updateById(any(DisposalProduct.class));
         }
     }
 
@@ -228,7 +228,7 @@ class DisposalProductServiceImplTest {
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("产品不存在");
 
-            verify(productMapper, never()).updateById(any());
+            verify(productMapper, never()).updateById(any(DisposalProduct.class));
         }
     }
 }

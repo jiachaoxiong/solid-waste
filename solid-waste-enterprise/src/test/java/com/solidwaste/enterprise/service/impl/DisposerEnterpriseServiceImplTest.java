@@ -173,7 +173,7 @@ class DisposerEnterpriseServiceImplTest {
             assertThat(updated.getEnterpriseName()).isEqualTo("北京绿源环保处置集团（更名）");
 
             // 验证没有执行 insert
-            verify(disposerMapper, never()).insert(any());
+            verify(disposerMapper, never()).insert(any(DisposerEnterprise.class));
         }
     }
 

@@ -166,7 +166,7 @@ class AdminEnterpriseControllerTest {
                     .andExpect(jsonPath("$.code").value(200));
 
             // 验证审核状态已更新为"已通过"
-            verify(producerMapper, times(1)).updateById(argThat(entity ->
+            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
                     entity.getAuditStatus() == 1
             ));
         }
@@ -190,7 +190,7 @@ class AdminEnterpriseControllerTest {
                     .andExpect(jsonPath("$.code").value(200));
 
             // 验证处置企业审核状态已更新
-            verify(disposerMapper, times(1)).updateById(argThat(entity ->
+            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
                     entity.getAuditStatus() == 1
             ));
         }
@@ -212,7 +212,7 @@ class AdminEnterpriseControllerTest {
                     .andExpect(jsonPath("$.code").value(200));
 
             // 验证审核状态已更新为"已驳回"
-            verify(producerMapper, times(1)).updateById(argThat(entity ->
+            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
                     entity.getAuditStatus() == 2
             ));
         }
@@ -233,7 +233,7 @@ class AdminEnterpriseControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200));
 
-            verify(disposerMapper, times(1)).updateById(argThat(entity ->
+            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
                     entity.getAuditStatus() == 2
             ));
         }
@@ -253,8 +253,8 @@ class AdminEnterpriseControllerTest {
                     .andExpect(jsonPath("$.code").value(200));
 
             // 验证没有执行任何更新操作
-            verify(producerMapper, never()).updateById(any());
-            verify(disposerMapper, never()).updateById(any());
+            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
+            verify(disposerMapper, never()).updateById(any(DisposerEnterprise.class));
         }
     }
 

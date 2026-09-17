@@ -134,7 +134,7 @@ class ProducerEnterpriseServiceImplTest {
             assertThat(inserted.getIndustryType()).isEqualTo("化工");
 
             // 验证没有执行 update
-            verify(producerMapper, never()).updateById(any());
+            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
         }
 
         /**
@@ -164,7 +164,7 @@ class ProducerEnterpriseServiceImplTest {
             assertThat(updated.getEnterpriseName()).isEqualTo("北京化工集团（更名）");
 
             // 验证没有执行 insert
-            verify(producerMapper, never()).insert(any());
+            verify(producerMapper, never()).insert(any(ProducerEnterprise.class));
         }
     }
 

@@ -26,15 +26,15 @@
 
     <properties>
         <java.version>17</java.version>
-        <spring-boot.version>3.4.7</spring-boot.version>
-        <mybatis-plus.version>3.5.5</mybatis-plus.version>
+        <spring-boot.version>3.5.16</spring-boot.version>
+        <mybatis-plus.version>3.5.17</mybatis-plus.version>
         <hutool.version>5.8.24</hutool.version>
         <jwt.version>0.12.3</jwt.version>
         <knife4j.version>4.4.0</knife4j.version>
         <spring-ai.version>1.1.6</spring-ai.version>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        <project.build.sourceEncoding>U.TF-8</project.build.sourceEncoding>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
     <dependencyManagement>
@@ -51,6 +51,12 @@
             <dependency>
                 <groupId>com.baomidou</groupId>
                 <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+            <!-- MyBatis-Plus JSqlParser 适配模块：3.5.9+ 起分页插件 PaginationInnerInterceptor 由它提供 -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-jsqlparser</artifactId>
                 <version>${mybatis-plus.version}</version>
             </dependency>
             <!-- Hutool 工具集 -->
@@ -105,6 +111,14 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!-- MyBatis-Plus 分页运行时必需（所有模块统一引入）：
+             3.5.9 起 PaginationInnerInterceptor 已从 mybatis-plus-extension 移入 mybatis-plus-jsqlparser，
+             该模块在 mybatis-plus 聚合包中标记为 optional、不会传递进来，必须显式声明，
+             否则 MybatisPlusConfig 编译失败、分页运行时报 NoClassDefFoundError。 -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
         </dependency>
     </dependencies>
 
