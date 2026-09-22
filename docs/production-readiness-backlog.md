@@ -37,7 +37,11 @@
   PRODUCER → `ProducerController`、`ProducerOrderController`、`WasteController` 的固废管理；
   DISPOSER → `DisposalController`、`DisposerController`、`DisposerProductController`、`RouteController`。
   混合前缀的 Controller（`WasteController`、`AiController`）按方法逐个标注，公开方法保持无注解。
-- **验证**：E2E 实测 PRODUCER 访问 ADMIN / DISPOSER 接口均 **403**，访问本角色接口 **200**，匿名 **401**。
+- **验证**：
+  1. E2E 实测 PRODUCER 访问 ADMIN / DISPOSER 接口均 **403**，访问本角色接口 **200**，匿名 **401**；
+  2. **反证实验（关键）**：临时禁用 `SecurityConfig` 的全部 URL 角色规则后重新打包启动，此时唯一防线只剩
+     `@PreAuthorize` —— 越权访问仍被正确拒绝（403），证明注解**独立生效**而非装饰品。
+     实验后已 `git checkout` 还原并重新验证。该实验还顺带暴露了 AccessDenied 被兜底成 500 的问题（见 P1-11 追加修复）。
 
 ### P1-2 ✅ 登录限流为单机内存实现，且无淘汰上限 —— 已修复
 
@@ -141,6 +145,11 @@
   `NoResourceFoundException`（404），并补齐单元测试。
 - **验证（实测）**：`GET /api/public/waste/abc` → **400** `参数「wasteId」的取值不合法`；
   `GET /api/public/no-such-endpoint` → **404** `请求的接口或资源不存在`。
+- **追加修复（在 P1-1 反证实验中发现）**：`@PreAuthorize` 拒绝访问时抛出的 `AccessDeniedException`，
+  会被本类的兜底 `@ExceptionHandler(Exception.class)` **抢先截获**，导致越权返回 **500** 而非 403。
+  原因是方法级安全抛出的异常发生在 DispatcherServlet 内，走不到 Spring Security 的 ExceptionTranslationFilter。
+  已补 `@ExceptionHandler(AccessDeniedException.class)` → 403 并加单测。
+  实测：禁用 URL 规则后越权响应由 500 变为 403 `权限不足，无法访问该资源`。
 - **遗留（未纳入本轮）**：DTO 字段绑定失败走的仍是 `BindException` 分支，400 正确，但消息直接透出 Spring 原始
   转换错误（含 Java 类型名），如 `...to required type 'java.lang.Integer' for property 'size'...`。
   建议后续统一转为友好文案。
