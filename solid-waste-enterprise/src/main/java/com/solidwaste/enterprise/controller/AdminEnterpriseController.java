@@ -2,6 +2,7 @@ package com.solidwaste.enterprise.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
@@ -117,12 +118,14 @@ public class AdminEnterpriseController {
             return tb.compareTo(ta);    // 倒序
         });
 
-        // 手动分页——计算起止索引
-        int start = (page - 1) * size;
-        int end = Math.min(start + size, all.size());
+        // 手动分页——先归一化分页参数（防止 size 过大导致大范围 subList），再计算起止索引
+        int safePage = PageUtils.normalizePage(page);
+        int safeSize = PageUtils.normalizeSize(size);
+        int start = (safePage - 1) * safeSize;
+        int end = Math.min(start + safeSize, all.size());
         List<Map<String, Object>> records = start < all.size() ? all.subList(start, end) : List.of();
 
-        return Result.ok(PageResult.of((long) all.size(), page, size, records));
+        return Result.ok(PageResult.of((long) all.size(), safePage, safeSize, records));
     }
 
     /**

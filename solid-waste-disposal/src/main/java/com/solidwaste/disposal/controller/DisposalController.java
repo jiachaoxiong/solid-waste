@@ -1,6 +1,7 @@
 package com.solidwaste.disposal.controller;
 
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.disposal.dto.DisposalOrderVO;
@@ -44,6 +45,9 @@ public class DisposalController {
      */
     @GetMapping("/waste/market")
     public Result<PageResult<WasteDetailVO>> browseMarket(@Valid MarketQueryDTO query) {
+        // 分页参数统一归一化，避免 size 过大拖垮查询
+        query.setPage(PageUtils.normalizePage(query.getPage()));
+        query.setSize(PageUtils.normalizeSize(query.getSize()));
         return Result.ok(disposalService.browseMarket(query));
     }
 
@@ -78,7 +82,8 @@ public class DisposalController {
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
-        return Result.ok(disposalService.queryOrders(CurrentUserUtil.getUserId(), status, page, size));
+        return Result.ok(disposalService.queryOrders(CurrentUserUtil.getUserId(), status,
+                PageUtils.normalizePage(page), PageUtils.normalizeSize(size)));
     }
 
     /**

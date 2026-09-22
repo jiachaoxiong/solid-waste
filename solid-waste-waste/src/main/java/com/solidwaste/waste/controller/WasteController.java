@@ -2,6 +2,7 @@ package com.solidwaste.waste.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.enterprise.service.ProducerEnterpriseService;
@@ -117,7 +118,8 @@ public class WasteController {
     public Result<PageResult<WasteInfo>> listByProducer(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
-        return Result.ok(wasteService.queryByProducer(currentProducerEnterpriseId(), page, size));
+        return Result.ok(wasteService.queryByProducer(currentProducerEnterpriseId(),
+                PageUtils.normalizePage(page), PageUtils.normalizeSize(size)));
     }
 
     // ===== 公开接口 =====
@@ -135,6 +137,9 @@ public class WasteController {
     public Result<PageResult<WasteDetailVO>> publicList(@Valid WasteQueryDTO query) {
         // 公开接口只显示待处置的固废，强制设置状态为1
         query.setStatus(1);
+        // 分页参数统一归一化，避免 size 过大拖垮查询
+        query.setPage(PageUtils.normalizePage(query.getPage()));
+        query.setSize(PageUtils.normalizeSize(query.getSize()));
         return Result.ok(wasteService.queryList(query));
     }
 

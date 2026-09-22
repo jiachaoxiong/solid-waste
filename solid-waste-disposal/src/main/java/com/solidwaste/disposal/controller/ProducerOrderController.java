@@ -1,6 +1,7 @@
 package com.solidwaste.disposal.controller;
 
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.disposal.dto.DisposalOrderVO;
@@ -52,7 +53,7 @@ public class ProducerOrderController {
      *
      * @param status 订单状态筛选（可选），null表示全部
      * @param page   当前页码，默认第1页
-     * @param size   每页大小，默认10条
+     * @param size   每页大小，默认10条（上限 {@link PageUtils#MAX_SIZE}）
      * @return 分页结果，订单VO包含处置企业名称和固废名称
      */
     @GetMapping("/list")
@@ -60,7 +61,8 @@ public class ProducerOrderController {
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
-        return Result.ok(disposalService.queryProducerOrders(currentProducerEnterpriseId(), status, page, size));
+        return Result.ok(disposalService.queryProducerOrders(currentProducerEnterpriseId(), status,
+                PageUtils.normalizePage(page), PageUtils.normalizeSize(size)));
     }
 
     /**
