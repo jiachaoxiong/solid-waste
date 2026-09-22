@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -92,6 +93,14 @@ class GlobalExceptionHandlerTest {
 
         assertThat(result.getCode()).isEqualTo(403);
         assertThat(result.getMessage()).isEqualTo("无权访问该资源");
+    }
+
+    @Test
+    @DisplayName("方法级权限不足 → 403（不能被兜底成 500）")
+    void shouldReturn403OnAccessDenied() {
+        Result<Void> result = handler.handleAccessDenied(new AccessDeniedException("Access Denied"));
+
+        assertThat(result.getCode()).isEqualTo(403);
     }
 
     @Test

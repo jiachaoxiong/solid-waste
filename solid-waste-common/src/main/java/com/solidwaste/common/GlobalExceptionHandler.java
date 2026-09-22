@@ -3,6 +3,7 @@ package com.solidwaste.common;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.BindException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -24,6 +25,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *   <li>{@link MissingServletRequestParameterException} —— 缺少必需参数，400</li>
  *   <li>{@link HttpRequestMethodNotSupportedException} —— 请求方法不支持，405</li>
  *   <li>{@link NoResourceFoundException} —— 接口/资源不存在，404</li>
+ *   <li>{@link AccessDeniedException} —— 方法级权限不足（@PreAuthorize 拒绝），403</li>
  *   <li>{@link Exception} —— 未预期的系统异常，返回 500 状态码，记录错误日志</li>
  * </ul>
  * <p>
@@ -131,6 +133,25 @@ public class GlobalExceptionHandler {
     public Result<Void> handleNoResourceFound(NoResourceFoundException e) {
         log.warn("请求路径不存在: {}", e.getResourcePath());
         return Result.fail(404, "请求的接口或资源不存在");
+    }
+
+    /**
+     * 处理方法级权限不足 —— {@code @PreAuthorize} 拒绝访问时抛出。
+     * <p>
+     * <b>为什么必须显式处理</b>：URL 级规则拦下的越权发生在过滤器链内，由 Spring Security 的
+     * ExceptionTranslationFilter 转成 403；而方法级安全抛出的 AccessDeniedException 发生在
+     * DispatcherServlet 内部，会<b>先被本类的兜底 {@code @ExceptionHandler(Exception.class)} 截获</b>，
+     * 从而错误地返回 500「服务器内部错误」，异常再也到不了 Security 的翻译器。
+     * 实测确认：禁用 URL 规则后越权访问返回 500 而非 403，故补上此处理器。
+     *
+     * @param e 访问被拒绝异常
+     * @return 403 响应
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public Result<Void> handleAccessDenied(AccessDeniedException e) {
+        log.warn("权限不足，拒绝访问: {}", e.getMessage());
+        return Result.fail(403, "权限不足，无法访问该资源");
     }
 
     /**
