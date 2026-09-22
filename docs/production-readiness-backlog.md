@@ -328,6 +328,33 @@
 
 ---
 
+## 前端构建与联调验证（2026-09-22）
+
+**背景**：整个加固过程中一行前端代码未改，也从未验证前端与当前后端的契约是否一致。
+本地 `dist/` 产物时间为 2026-06-26，早于本轮全部后端改动。
+
+**结果**：构建通过、测试全绿，但过程中发现 **4 个真实问题**（均已修复）：
+
+| # | 问题 | 影响 | 处理 |
+| --- | --- | --- | --- |
+| 1 | `pnpm-lock.yaml` 与 `package.json` 不一致 —— lock 缺 `vitest`、`@vue/test-utils`、`happy-dom` | **CI 上 `pnpm install --frozen-lockfile` 必然失败** | 用 `pnpm install --lockfile-only` 同步 lock（不触碰 node_modules） |
+| 2 | `request.js` 错误分支只读 `error.message`，不读后端返回的 `message` | 403 / 429 会显示 axios 的英文技术信息（如 `Request failed with status code 429`），而不是后端给出的「权限不足」「请求过于频繁」 | 改为优先取 `error.response?.data?.message` |
+| 3 | `EmptyState.test.js` 直接 `mount` 使用 `el-empty` 的组件，测试中未注册 Element Plus | 2 个用例恒失败（`wrapper.text()` 为空）；又因 vitest 一直未安装，**从未真正运行过** | 对 `el-empty` 做 stub，使测试聚焦组件自身职责 |
+| 4 | CI 只跑 Maven，**完全不覆盖前端** | 前端构建 / 测试失败无法被自动发现 | CI 增加 `frontend` job（pnpm install + test + build） |
+
+**验证结果**：
+- `pnpm build` → `✓ built in 14.55s`，产物已更新为当前代码；
+- `pnpm test` → **5 files / 64 tests 全部通过**（修复前为 2 failed）；
+- 后端契约定性核对：分页响应结构、`PageResult` 字段、新增的 429 / 403 语义均与前端调用方式兼容
+  （`request.js` 的 baseURL 为 `/api`，开发期由 Vite 代理到 8080，生产需 nginx 做同样转发）。
+
+**遗留**：
+- 构建产物存在 chunk > 500 kB 的告警（`index.js` 约 1 MB / gzip 343 kB），
+  建议做路由级懒加载或 `manualChunks` 拆分；
+- 本次只做了构建 + 单测 + 契约静态核对，**未启动 dev server 与后端实际对跑**。
+
+---
+
 ## P2（可选优化）
 
 - ✅ SpringDoc 的 `/v3/api-docs` 与 `swagger-ui` 已在 `application-prod.yml` 中关闭（随 P1-7 完成）。
@@ -343,7 +370,8 @@
   该旧模型名仍可调用，但对应模型**已下线**，请求由 DeepSeek-V4.1-Flash 提供服务；
   官方推荐使用 `deepseek-flash`。建议更新，以免长期依赖兼容层。
   （来源：<https://api-docs.deepseek.com/zh-cn/>）
-- ⬜ `solid-waste-web/dist/` 构建产物入库，建议改由 CI 产出。
+- ✅ `solid-waste-web/dist/` **并未入库** —— `.gitignore` 已含 `dist/`，`git ls-files` 确认未被跟踪，
+  此前账本记录有误。CI 已增加前端 job 负责构建并上传产物。
 
 ---
 
