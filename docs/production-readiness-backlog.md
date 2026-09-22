@@ -3,7 +3,7 @@
 > 基线：`ff28eb0`（2026-09-22）
 > 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
 > 状态标记：⬜ 待办 ／ ✅ 已修复
-> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-3、P1-4、P1-5、P1-6、P1-7、P1-9、P1-10、P1-11、P1-12、P1-13、P1-14，P1 待办剩 1 条（P1-8）
+> 最近更新：2026-09-22 —— P1 已收口 13/14（仅剩 P1-8 待排期）；另完成 Flyway 数据库版本化与全模块冒烟回归
 
 ---
 
@@ -199,7 +199,8 @@
   - `mvnw.cmd -v` 实测可用（自动下载并使用 Maven 3.9.9 + JDK 21）；
   - 已确认 `SolidWasteApplicationTest` 为纯反射断言、不加载 Spring 上下文，全部 187 个测试自包含，
     故 CI 无需 MySQL / Redis 即可跑通。
-- **遗留**：数据库变更尚未引入 Flyway；CI 按 GitHub Actions 编写，若用 GitLab CI / Jenkins 需改写。
+- **已补充**：数据库变更已引入 Flyway 版本化（见下方「Flyway 数据库版本化」一节）。
+- **遗留**：CI 按 GitHub Actions 编写，若使用 GitLab CI / Jenkins 需相应改写。
 
 ### P1-11 ✅ 异常分类不精细 —— 已修复
 
@@ -288,6 +289,42 @@
 | （历史行 23 / 3） | — | NULL | NULL | NULL（修复前创建） |
 
 四条不同模块的写入路径均正确记录了操作人，**确认 BaseEntity 改动无遗漏**。
+
+---
+
+## Flyway 数据库版本化（2026-09-22）
+
+**背景**：P1-3 的审计字段 DDL 原本是手工脚本 —— 任何环境漏跑，新代码的**所有写入都会失败**
+（`Unknown column 'created_by'`）。这是把「审计留痕」的收益变成部署隐患的地方。
+
+**迁移文件**（`solid-waste-server/src/main/resources/db/migration/`）：
+
+| 版本 | 内容 |
+| --- | --- |
+| `V1__baseline_schema_and_seed.sql` | 初始表结构（11 张表）+ `t_waste_category` 的 25 条分类字典数据 |
+| `V2__add_audit_columns.sql` | 10 张表的 `created_by` / `updated_by` 审计字段 |
+
+**基线策略**：`baseline-on-migrate: true` + `baseline-version: 1`
+
+- 引入 Flyway **之前**就已存在的数据库：首次启动把 V1 标记为「已应用」，只执行 V2 增量迁移；
+- **全新**数据库：从 V1 开始完整执行。
+
+**验证（两条路径均实测）**：
+
+1. **已有库**（本地 `solid_waste`）—— 日志依次输出
+   `Successfully baselined schema with version: 1` → `Migrating to version "2 - add audit columns"`
+   → `Successfully applied 1 migration`；审计列被重建为 **20 列**；
+   `flyway_schema_history` 记录为 `1 BASELINE` + `2 SQL`。
+2. **全新库**（临时空库 + 8081 端口）—— 11 张业务表与 `flyway_schema_history` 全部建出，
+   分类字典 **25** 条、审计列 **20** 列，历史记录为 `1` + `2`（**无 BASELINE 记录**，因为库是空的），
+   健康检查 200。验证后已删除该库。
+3. 迁移后对主库重跑全模块冒烟：**23/23 通过**。
+
+**附带确认**：Flyway 11.7.2（Spring Boot 3.5.16 管理的版本）**仍支持 MySQL 5.7**，无需降级 ——
+考虑到 MySQL 5.7 已 EOL，这一点在本项目上原本是个未知数。
+
+**遗留**：`flyway_schema_history` 建在业务库中属标准做法；生产环境如需分离，
+可配置 `spring.flyway.table` 或独立 schema。
 
 ---
 
