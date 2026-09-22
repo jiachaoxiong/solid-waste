@@ -10,6 +10,7 @@ import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -32,6 +33,7 @@ import java.util.*;
  */
 @RestController
 @RequestMapping("/api/admin/enterprise")
+@PreAuthorize("hasRole('ADMIN')")  // 纵深防御：与 URL 级规则双重保障，避免路径重构后权限被静默降级
 @RequiredArgsConstructor
 public class AdminEnterpriseController {
 

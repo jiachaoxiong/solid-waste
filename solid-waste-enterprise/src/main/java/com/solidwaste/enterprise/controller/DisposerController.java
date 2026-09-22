@@ -7,6 +7,7 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.service.DisposerEnterpriseService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.*;
  */
 @RestController
 @RequestMapping("/api/disposer/enterprise")
+@PreAuthorize("hasRole('DISPOSER')")  // 纵深防御：与 URL 级规则双重保障，避免路径重构后权限被静默降级
 @RequiredArgsConstructor
 public class DisposerController {
 

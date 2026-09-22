@@ -11,6 +11,7 @@ import com.solidwaste.disposal.service.DisposalService;
 import com.solidwaste.waste.dto.WasteDetailVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -29,6 +30,7 @@ import org.springframework.web.bind.annotation.*;
  */
 @RestController
 @RequestMapping("/api/disposer")
+@PreAuthorize("hasRole('DISPOSER')")  // 纵深防御：与 URL 级规则双重保障，避免路径重构后权限被静默降级
 @RequiredArgsConstructor
 public class DisposalController {
 

@@ -10,6 +10,7 @@ import com.solidwaste.ai.knowledge.KnowledgeService;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -74,6 +75,7 @@ public class AiController {
      * @param dto 知识库名称、描述、工作空间ID
      * @return 创建成功的知识库实体
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/knowledge-base")
     public Result<KnowledgeBase> createKnowledgeBase(@RequestBody KnowledgeBaseDTO dto) {
         return Result.ok(knowledgeService.create(dto));
@@ -85,6 +87,7 @@ public class AiController {
      * @param workspaceId 工作空间ID，0 表示查询平台级知识库
      * @return 知识库列表（按创建时间倒序）
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/knowledge-base/list")
     public Result<List<KnowledgeBase>> listKnowledgeBase(
             @RequestParam(required = false, defaultValue = "0") Long workspaceId) {
@@ -99,6 +102,7 @@ public class AiController {
      * @param kbId 知识库ID
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/admin/knowledge-base/{kbId}")
     public Result<Void> deleteKnowledgeBase(@PathVariable Long kbId) {
         knowledgeService.delete(kbId);
@@ -114,6 +118,7 @@ public class AiController {
      * @param file 上传的文件（MultipartFile）
      * @return 文档实体（包含处理状态）
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/knowledge-base/{kbId}/document")
     public Result<KnowledgeDocument> uploadDocument(@PathVariable Long kbId,
                                                      @RequestParam("file") MultipartFile file) {
@@ -126,6 +131,7 @@ public class AiController {
      * @param kbId 知识库ID
      * @return 文档列表（按创建时间倒序）
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/knowledge-base/{kbId}/document")
     public Result<List<KnowledgeDocument>> listDocuments(@PathVariable Long kbId) {
         return Result.ok(knowledgeService.listDocuments(kbId));
@@ -139,6 +145,7 @@ public class AiController {
      * @param docId 文档ID
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/admin/knowledge-base/document/{docId}")
     public Result<Void> deleteDocument(@PathVariable Long docId) {
         knowledgeService.deleteDocument(docId);

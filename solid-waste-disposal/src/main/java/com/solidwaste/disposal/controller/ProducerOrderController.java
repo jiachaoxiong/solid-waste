@@ -8,6 +8,7 @@ import com.solidwaste.disposal.dto.DisposalOrderVO;
 import com.solidwaste.disposal.service.DisposalService;
 import com.solidwaste.enterprise.service.ProducerEnterpriseService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
  */
 @RestController
 @RequestMapping("/api/producer/order")
+@PreAuthorize("hasRole('PRODUCER')")  // 纵深防御：与 URL 级规则双重保障，避免路径重构后权限被静默降级
 @RequiredArgsConstructor
 public class ProducerOrderController {
 

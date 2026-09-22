@@ -15,6 +15,7 @@ import com.solidwaste.waste.mapper.WasteCategoryMapper;
 import com.solidwaste.waste.service.WasteService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -69,6 +70,7 @@ public class WasteController {
      * @param dto 固废发布请求体，包含分类、名称、数量、存放地址等
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('PRODUCER')")
     @PostMapping("/producer/waste/publish")
     public Result<Void> publish(@Valid @RequestBody WastePublishDTO dto) {
         wasteService.publish(currentProducerEnterpriseId(), dto);
@@ -84,6 +86,7 @@ public class WasteController {
      * @param dto     修改后的固废信息
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('PRODUCER')")
     @PutMapping("/producer/waste/{wasteId}")
     public Result<Void> update(@PathVariable Long wasteId, @Valid @RequestBody WastePublishDTO dto) {
         wasteService.update(wasteId, CurrentUserUtil.getUserId(), dto);
@@ -98,6 +101,7 @@ public class WasteController {
      * @param wasteId 固废信息ID（路径参数）
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('PRODUCER')")
     @DeleteMapping("/producer/waste/{wasteId}")
     public Result<Void> offline(@PathVariable Long wasteId) {
         wasteService.offline(wasteId, CurrentUserUtil.getUserId());
@@ -114,6 +118,7 @@ public class WasteController {
      * @param size 每页大小，默认10条
      * @return 分页结果，包含固废信息列表
      */
+    @PreAuthorize("hasRole('PRODUCER')")
     @GetMapping("/producer/waste/list")
     public Result<PageResult<WasteInfo>> listByProducer(
             @RequestParam(defaultValue = "1") Integer page,
@@ -182,6 +187,7 @@ public class WasteController {
      *
      * @return 所有分类列表，按排序字段升序
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/category/list")
     public Result<List<WasteCategory>> adminCategoryList() {
         return Result.ok(wasteCategoryMapper.selectList(
@@ -194,6 +200,7 @@ public class WasteController {
      * @param category 分类实体，包含名称、编码、父级ID、描述等
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/category")
     public Result<Void> adminCategoryAdd(@RequestBody WasteCategory category) {
         wasteCategoryMapper.insert(category);
@@ -207,6 +214,7 @@ public class WasteController {
      * @param category 修改后的分类信息
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @PutMapping("/admin/category/{id}")
     public Result<Void> adminCategoryUpdate(@PathVariable Long id, @RequestBody WasteCategory category) {
         category.setId(id);
@@ -223,6 +231,7 @@ public class WasteController {
      * @param id 分类ID（路径参数）
      * @return 操作结果
      */
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/admin/category/{id}")
     public Result<Void> adminCategoryDelete(@PathVariable Long id) {
         // 查询所有子分类
