@@ -261,14 +261,52 @@
 
 ---
 
+## 全模块冒烟回归（2026-09-22）
+
+**背景**：P1-3 为所有实体共享的 `BaseEntity` 新增了审计字段，影响**每一次 insert / update**，
+必须确认没有把既有功能改坏。此前 E2E 只覆盖了部分路径（运输、统计、知识库、完整订单流转均未测）。
+
+**脚本**：`docs/scripts/e2e-full-smoke.mjs`（分 setup / run 两阶段 —— ADMIN 账号需在阶段间用 SQL 提升）
+
+**结果**：24 项，23 PASS + 1 项因环境限制 SKIP
+
+- 统计模块 4 个公开接口 —— 全部 200
+- 企业信息完善（产生 / 处置）、固废发布、固废出现在处置市场
+- 处置方案提交（接单）→ 产生企业确认 → 处置完成，**固废状态联动为「已处置(3)」**
+- 运输路线计算（写入 `t_transport_route`）与 Redis 缓存命中（二次请求 `fromCache=true`）
+- 知识库创建 / 列表（删除见 P2 的环境依赖说明）
+- 鉴权边界：跨角色 403、匿名 401、管理端分页正常
+
+**审计字段跨模块核对**（本次改动的主要风险点）：
+
+| 模块 | id | created_by | updated_by | create_time |
+| --- | --- | --- | --- | --- |
+| 固废 | 17 | 42 | 42 | 2026-09-22 23:05:07 |
+| 订单 | 31 | 43 | 43 | 2026-09-22 23:05:07 |
+| 运输路线 | 24 | 43 | 43 | 2026-09-22 23:05:07 |
+| 知识库 | 4 | 44 | 44 | 2026-09-22 23:05:07 |
+| （历史行 23 / 3） | — | NULL | NULL | NULL（修复前创建） |
+
+四条不同模块的写入路径均正确记录了操作人，**确认 BaseEntity 改动无遗漏**。
+
+---
+
 ## P2（可选优化）
 
-- ⬜ SpringDoc 的 `/v3/api-docs` 与 `swagger-ui` 默认开启（启动日志已主动提示），生产环境应通过配置关闭。
+- ✅ SpringDoc 的 `/v3/api-docs` 与 `swagger-ui` 已在 `application-prod.yml` 中关闭（随 P1-7 完成）。
+- ✅ 缺 `.gitattributes` 的问题已随 P1-10 解决。
+- ⬜ **「删除知识库」强依赖 embedding API**（冒烟回归中发现）：`KnowledgeServiceImpl.delete()` 会调用
+  `vectorStore.delete(filterExpression)`，而 Spring AI 的 Redis 向量删除实现会触发 embedding 调用 ——
+  导致一个纯本地语义的删除操作也要依赖外部 AI 服务可用。实测未配置真实 `QWEN_API_KEY` 时必然返回 401
+  （错误被兜底为 500）。建议改为直接按 filter 删除向量 key，或对该步骤做异常隔离
+  （向量清理失败不应阻断元数据删除）。
 - ⬜ `AiConfig` 中 `JedisPooled` 是方法内局部变量，未纳入 Spring 生命周期管理（连接池不随上下文关闭释放）。
 - ⬜ 向量库连接不支持密码（`spring.ai.vectorstore.redis.password` 未接入）。
-- ⬜ `application.yml` 中 `spring.ai.openai.chat.options.model: deepseek-v4-flash` 需与实际可用模型名核对。
+- ⬜ `spring.ai.openai.chat.options.model` 当前为 `deepseek-v4-flash`。**经查证 DeepSeek 官方文档**：
+  该旧模型名仍可调用，但对应模型**已下线**，请求由 DeepSeek-V4.1-Flash 提供服务；
+  官方推荐使用 `deepseek-flash`。建议更新，以免长期依赖兼容层。
+  （来源：<https://api-docs.deepseek.com/zh-cn/>）
 - ⬜ `solid-waste-web/dist/` 构建产物入库，建议改由 CI 产出。
-- ⬜ 缺 `.gitattributes`，当前每次 `git add` 都产生 LF/CRLF 告警。
 
 ---
 
