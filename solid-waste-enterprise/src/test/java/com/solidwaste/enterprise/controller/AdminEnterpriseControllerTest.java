@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
+import com.solidwaste.enterprise.mapper.EnterpriseAdminMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -13,14 +15,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -54,6 +60,10 @@ class AdminEnterpriseControllerTest {
     @Mock
     private DisposerEnterpriseMapper disposerMapper;
 
+    /** 管理端合并分页查询 Mapper（P1-4 起列表查询走此 Mapper） */
+    @Mock
+    private EnterpriseAdminMapper enterpriseAdminMapper;
+
     /** 被测试的管理员企业审核控制器 */
     @InjectMocks
     private AdminEnterpriseController controller;
@@ -71,17 +81,14 @@ class AdminEnterpriseControllerTest {
     class ListEnterprises {
 
         /**
-         * 测试：查询全部企业列表（不筛选审核状态）
-         * 验证产生企业和处置企业合并返回
+         * 测试：查询全部企业列表
+         * 验证结果来自合并分页 Mapper（P1-4：已由内存分页改为 SQL 分页）
          */
         @Test
-        @DisplayName("全量列表 - 合并返回产生企业和处置企业")
+        @DisplayName("全量列表 - 通过 UNION 分页查询返回合并结果")
         void shouldListAllEnterprises() throws Exception {
-            // 准备 Mock 数据：产生企业
-            ProducerEnterprise producer = buildProducerEnterprise();
-            when(producerMapper.selectList(any())).thenReturn(List.of(producer));
-            // 处置企业列表为空
-            when(disposerMapper.selectList(any())).thenReturn(List.of());
+            when(enterpriseAdminMapper.selectMergedEnterprisePage(any(), any()))
+                    .thenReturn(buildPage(List.of(buildProducerRow()), 1));
 
             mockMvc.perform(get("/api/admin/enterprise/list")
                             .param("page", "1")
@@ -94,17 +101,14 @@ class AdminEnterpriseControllerTest {
         }
 
         /**
-         * 测试：按审核状态筛选企业列表
-         * 验证 auditStatus=0 时只返回待审核企业
+         * 测试：按审核状态筛选
+         * 验证 auditStatus 被原样传递给 Mapper —— 筛选应下沉到 SQL，而不是在应用侧过滤
          */
         @Test
-        @DisplayName("状态筛选 - 按审核状态筛选待审核企业")
+        @DisplayName("状态筛选 - auditStatus 传递给 Mapper 并返回筛选结果")
         void shouldFilterByAuditStatus() throws Exception {
-            ProducerEnterprise producer = buildProducerEnterprise();
-            producer.setAuditStatus(0);  // 待审核
-
-            when(producerMapper.selectList(any())).thenReturn(List.of(producer));
-            when(disposerMapper.selectList(any())).thenReturn(List.of());
+            when(enterpriseAdminMapper.selectMergedEnterprisePage(any(), eq(0)))
+                    .thenReturn(buildPage(List.of(buildProducerRow()), 1));
 
             mockMvc.perform(get("/api/admin/enterprise/list")
                             .param("auditStatus", "0")
@@ -113,25 +117,19 @@ class AdminEnterpriseControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.records[0].auditStatus").value(0));
+
+            verify(enterpriseAdminMapper).selectMergedEnterprisePage(any(), eq(0));
         }
 
         /**
-         * 测试：混合企业列表（产生+处置）
-         * 验证两种类型企业同时存在时正确合并
+         * 测试：混合企业列表（产生 + 处置）
+         * 验证两类企业的行结构都能正确透传（排序已在 SQL 层完成）
          */
         @Test
-        @DisplayName("混合列表 - 产生企业和处置企业合并后正确排序")
+        @DisplayName("混合列表 - 产生企业与处置企业行均正确返回")
         void shouldMergeBothEnterpriseTypes() throws Exception {
-            // 产生企业（较早注册）
-            ProducerEnterprise producer = buildProducerEnterprise();
-            producer.setCreateTime(LocalDateTime.of(2025, 1, 1, 10, 0));
-
-            // 处置企业（较晚注册）
-            DisposerEnterprise disposer = buildDisposerEnterprise();
-            disposer.setCreateTime(LocalDateTime.of(2025, 6, 1, 10, 0));
-
-            when(producerMapper.selectList(any())).thenReturn(List.of(producer));
-            when(disposerMapper.selectList(any())).thenReturn(List.of(disposer));
+            when(enterpriseAdminMapper.selectMergedEnterprisePage(any(), any()))
+                    .thenReturn(buildPage(List.of(buildDisposerRow(), buildProducerRow()), 2));
 
             mockMvc.perform(get("/api/admin/enterprise/list")
                             .param("page", "1")
@@ -139,7 +137,6 @@ class AdminEnterpriseControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.total").value(2))
-                    // 较晚注册的处置企业应在前面
                     .andExpect(jsonPath("$.data.records[0].type").value("DISPOSER"))
                     .andExpect(jsonPath("$.data.records[1].type").value("PRODUCER"));
         }
@@ -263,24 +260,15 @@ class AdminEnterpriseControllerTest {
     class Pagination {
 
         /**
-         * 测试：分页正确性
-         * 验证页码和每页大小参数生效
+         * 测试：分页参数正确透传
+         * 验证页码与每页条数被放入分页对象（实际切页由数据库完成）
          */
         @Test
-        @DisplayName("分页 - 第二页数据正确")
+        @DisplayName("分页 - 页码与每页条数正确传入 Mapper")
         void shouldPaginateCorrectly() throws Exception {
-            // 准备3个产生企业
-            ProducerEnterprise p1 = buildProducerEnterprise();
-            p1.setId(1L);
-            ProducerEnterprise p2 = buildProducerEnterprise();
-            p2.setId(2L);
-            ProducerEnterprise p3 = buildProducerEnterprise();
-            p3.setId(3L);
+            when(enterpriseAdminMapper.selectMergedEnterprisePage(any(), any()))
+                    .thenReturn(buildPage(List.of(buildProducerRow()), 3));
 
-            when(producerMapper.selectList(any())).thenReturn(List.of(p1, p2, p3));
-            when(disposerMapper.selectList(any())).thenReturn(List.of());
-
-            // 查询第二页，每页2条
             mockMvc.perform(get("/api/admin/enterprise/list")
                             .param("page", "2")
                             .param("size", "2"))
@@ -288,12 +276,87 @@ class AdminEnterpriseControllerTest {
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.total").value(3))
                     .andExpect(jsonPath("$.data.page").value(2))
-                    .andExpect(jsonPath("$.data.size").value(2))
-                    .andExpect(jsonPath("$.data.records.length()").value(1));  // 第二页只有1条
+                    .andExpect(jsonPath("$.data.size").value(2));
+
+            // 页码 / 条数应体现在传给 Mapper 的分页对象上，而不是在应用侧切页
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Page<Map<String, Object>>> captor = ArgumentCaptor.forClass(Page.class);
+            verify(enterpriseAdminMapper).selectMergedEnterprisePage(captor.capture(), any());
+            assertThat(captor.getValue().getCurrent()).isEqualTo(2);
+            assertThat(captor.getValue().getSize()).isEqualTo(2);
+        }
+
+        /**
+         * 测试：size 超过上限时被截断（P1-5 回归）
+         */
+        @Test
+        @DisplayName("分页 - size 超过上限被截断为 100")
+        void shouldClampOversizedPageSize() throws Exception {
+            when(enterpriseAdminMapper.selectMergedEnterprisePage(any(), any()))
+                    .thenReturn(buildPage(List.of(), 0));
+
+            mockMvc.perform(get("/api/admin/enterprise/list")
+                            .param("page", "1")
+                            .param("size", "100000"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.size").value(100));
         }
     }
 
     // ==================== 辅助方法 ====================
+
+    /**
+     * 构建模拟 UNION 分页查询返回的一行「产生企业」数据
+     * （key 与 EnterpriseAdminMapper 中 SQL 的列别名保持一致）
+     */
+    private Map<String, Object> buildProducerRow() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", 1L);
+        row.put("name", "北京化工有限公司");
+        row.put("type", "PRODUCER");
+        row.put("creditCode", "91110000MA12345678");
+        row.put("city", "北京市");
+        row.put("industryType", "化工");
+        row.put("disposalMethod", null);
+        row.put("annualCapacity", null);
+        row.put("contactPerson", "张三");
+        row.put("contactPhone", "13800138000");
+        row.put("address", "北京市朝阳区XX路100号");
+        row.put("auditStatus", 0);
+        row.put("registerTime", LocalDateTime.of(2025, 1, 1, 10, 0));
+        return row;
+    }
+
+    /**
+     * 构建模拟 UNION 分页查询返回的一行「处置企业」数据
+     */
+    private Map<String, Object> buildDisposerRow() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", 2L);
+        row.put("name", "北京绿源环保处置有限公司");
+        row.put("type", "DISPOSER");
+        row.put("creditCode", "91110000MA87654321");
+        row.put("city", "北京市");
+        row.put("industryType", null);
+        row.put("disposalMethod", "1,2,3");
+        row.put("annualCapacity", new BigDecimal("50000.00"));
+        row.put("contactPerson", "李四");
+        row.put("contactPhone", "13900139000");
+        row.put("address", "北京市通州区XX路200号");
+        row.put("auditStatus", 0);
+        row.put("registerTime", LocalDateTime.of(2025, 6, 1, 10, 0));
+        return row;
+    }
+
+    /**
+     * 构建分页查询返回结果
+     */
+    private Page<Map<String, Object>> buildPage(List<Map<String, Object>> records, long total) {
+        Page<Map<String, Object>> page = new Page<>(1, 10);
+        page.setRecords(records);
+        page.setTotal(total);
+        return page;
+    }
 
     /**
      * 构建测试用的产生企业实体
