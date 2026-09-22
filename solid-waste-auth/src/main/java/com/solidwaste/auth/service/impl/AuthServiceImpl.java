@@ -16,6 +16,9 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * 认证服务实现类 —— 负责用户登录、注册、Token 管理等认证相关业务逻辑
  * <p>
@@ -38,6 +41,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
+
+    /**
+     * 允许自助注册的角色白名单
+     * <p>
+     * 注册接口（/api/auth/register）对未认证用户开放，因此<b>绝不能</b>接受客户端传入的任意角色，
+     * 否则任何人不登录即可注册成 ADMIN 从而获得后台全部权限（未授权提权）。
+     * ADMIN 账号只能由后台/运维脚本创建。
+     */
+    private static final Set<String> SELF_REGISTER_ALLOWED_ROLES = Set.of("PRODUCER", "DISPOSER");
 
     /**
      * 用户数据访问层
@@ -134,6 +146,13 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public LoginResultVO register(RegisterDTO registerDTO) {
+        // 步骤0：角色白名单校验 —— 防止通过注册接口自封管理员（未授权提权）
+        String role = registerDTO.getRole() == null
+                ? "" : registerDTO.getRole().trim().toUpperCase(Locale.ROOT);
+        if (!SELF_REGISTER_ALLOWED_ROLES.contains(role)) {
+            throw new BusinessException(400, "角色不合法，仅支持注册为产废企业(PRODUCER)或处置企业(DISPOSER)");
+        }
+
         // 步骤1：检查用户名是否已存在
         Long count = userMapper.selectCount(new LambdaQueryWrapper<User>()
                 .eq(User::getUsername, registerDTO.getUsername()));
@@ -147,7 +166,7 @@ public class AuthServiceImpl implements AuthService {
         // 密码使用 BCrypt 加密后存储，不保存明文
         user.setPassword(passwordEncoder.encode(registerDTO.getPassword()));
         user.setPhone(registerDTO.getPhone());
-        user.setRole(registerDTO.getRole());
+        user.setRole(role);
         user.setStatus(1);  // 默认状态为正常
 
         // 步骤3：插入数据库（MyBatis-Plus 自动填充 createTime）
