@@ -16,6 +16,7 @@ dist/
 .settings/
 
 # Logs
+logs/
 *.log
 server.log
 

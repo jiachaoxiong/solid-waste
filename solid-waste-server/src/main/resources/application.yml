@@ -69,7 +69,10 @@ mybatis-plus:
   type-aliases-package: com.solidwaste
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # SQL 日志实现：默认走 SLF4J，由 logback 统一管理级别与落盘（生产可关闭）；
+    # 本地若想还原原始的 stdout 直接打印，可注入
+    # MYBATIS_LOG_IMPL=org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: ${MYBATIS_LOG_IMPL:org.apache.ibatis.logging.slf4j.Slf4jImpl}
   global-config:
     db-config:
       id-type: auto
@@ -93,3 +96,27 @@ knife4j:
   enable: true
   setting:
     language: zh_cn
+
+# ===== 监控与健康检查（Actuator）=====
+# 仅暴露 health 与 info：health 供容器探针 / 负载均衡使用，info 展示构建信息。
+# 其余端点（beans、configprops、env、heapdump 等）不对外暴露，避免内部配置泄露。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      # 不向未授权请求展示数据库 / Redis 等组件细节
+      show-details: never
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: 京津冀典型固废综合管理系统
+    version: 1.0.0
+    description: 固废产生、运输、处置全流程管理平台

@@ -1,6 +1,7 @@
 package com.solidwaste.auth.config;
 
 import com.solidwaste.auth.util.JwtUtil;
+import com.solidwaste.common.constant.SecurityWhitelist;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,12 +20,9 @@ import java.util.Collections;
 /**
  * JWT 认证过滤器 —— 拦截所有非公开API请求，验证Token并设置登录态
  * <p>
- * 放行路径：
- * - /api/public/**  公开接口（门户、固废市场）
- * - /api/auth/**    认证接口（登录、注册）
- * - /v3/api-docs/**、/swagger-ui/**、/doc.html、/webjars/**  API文档
+ * 放行路径统一取自 {@link SecurityWhitelist#PUBLIC_PATHS}，与 SecurityConfig 的授权规则共用同一份定义。
  * <p>
- * 其他请求（/api/producer/**、/api/disposer/**、/api/admin/**）必须携带有效JWT
+ * 其他请求（/api/producer/**、/api/disposer/**、/api/admin/**）必须携带有效 JWT
  */
 @Component
 @RequiredArgsConstructor
@@ -41,21 +39,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     /**
-     * 无需认证的路径白名单 —— 这些路径跳过 JWT 认证
-     * <ul>
-     *   <li>/api/public/** —— 公开门户接口</li>
-     *   <li>/api/auth/** —— 登录注册接口</li>
-     *   <li>/v3/api-docs/** 等 —— API 文档（Knife4j / Swagger）</li>
-     * </ul>
+     * 无需认证的路径白名单 —— 这些路径跳过 JWT 认证。
+     * <p>
+     * 直接引用 {@link SecurityWhitelist#PUBLIC_PATHS}，与 SecurityConfig 的授权规则共用同一份定义。
+     * 此前两处各自维护白名单，新增 /actuator/health 时只改了 SecurityConfig，过滤器仍先返回 401，
+     * 导致健康检查实际不可用。
      */
-    private static final String[] WHITELIST = {
-            "/api/public/**",
-            "/api/auth/**",
-            "/v3/api-docs/**",
-            "/swagger-ui/**",
-            "/doc.html",
-            "/webjars/**"
-    };
+    private static final String[] WHITELIST = SecurityWhitelist.PUBLIC_PATHS;
 
     /**
      * 判断当前请求是否应跳过此过滤器

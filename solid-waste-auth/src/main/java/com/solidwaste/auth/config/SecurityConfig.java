@@ -1,5 +1,6 @@
 package com.solidwaste.auth.config;
 
+import com.solidwaste.common.constant.SecurityWhitelist;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -33,6 +34,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  *   <li>/api/producer/** —— 需要 PRODUCER 角色</li>
  *   <li>/api/disposer/** —— 需要 DISPOSER 角色</li>
  *   <li>API文档路径 —— 无需认证</li>
+ *   <li>/actuator/health、/actuator/info —— 无需认证（供探针与监控调用）</li>
  *   <li>其他路径 —— 需要认证（任意角色）</li>
  * </ul>
  *
@@ -93,11 +95,10 @@ public class SecurityConfig {
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
             // URL 级别的权限控制
             .authorizeHttpRequests(auth -> auth
-                // ===== 无需认证的路径 =====
-                .requestMatchers("/api/public/**").permitAll()  // 公开门户接口
-                .requestMatchers("/api/auth/**").permitAll()    // 登录注册接口
-                // ===== API 文档 =====
-                .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/doc.html", "/webjars/**").permitAll()
+                // ===== 免认证路径 =====
+                // 与 JwtAuthenticationFilter 共用同一份白名单定义：
+                // 过滤器侧负责「是否跳过 Token 校验」，此处负责「授权规则」，两处必须一致
+                .requestMatchers(SecurityWhitelist.PUBLIC_PATHS).permitAll()
                 // ===== 角色权限控制 =====
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")       // 仅管理员
                 .requestMatchers("/api/producer/**").hasRole("PRODUCER") // 仅产生企业
