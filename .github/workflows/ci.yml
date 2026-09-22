@@ -7,8 +7,8 @@ on:
     branches: [ master, main ]
 
 jobs:
-  build:
-    name: 构建与测试（JDK 21）
+  backend:
+    name: 后端构建与测试（JDK 21）
     runs-on: ubuntu-latest
 
     steps:
@@ -24,6 +24,8 @@ jobs:
 
       # 说明：全部单元测试均为自包含测试（不加载 Spring 上下文、不依赖 MySQL / Redis），
       # 因此 CI 中无需启动任何外部服务即可完整跑通。
+      # Flyway 迁移脚本位于 solid-waste-server/src/main/resources/db/migration，
+      # 属运行时资源，不参与单元测试。
       - name: 构建并运行测试
         run: mvn -B -ntp clean verify
 
@@ -47,4 +49,46 @@ jobs:
         with:
           name: solid-waste-server-jar
           path: solid-waste-server/target/solid-waste-server-1.0.0.jar
+          if-no-files-found: error
+
+  frontend:
+    name: 前端构建与测试
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: solid-waste-web
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: solid-waste-web/pnpm-lock.yaml
+
+      # --frozen-lockfile 会校验 lock 与 package.json 是否一致：
+      # 若有人改了依赖却没同步 lock，这一步会直接失败（这正是需要拦住的情况）。
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 运行单元测试
+        run: pnpm test
+
+      - name: 构建产物
+        run: pnpm build
+
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: solid-waste-web-dist
+          path: solid-waste-web/dist/
           if-no-files-found: error
