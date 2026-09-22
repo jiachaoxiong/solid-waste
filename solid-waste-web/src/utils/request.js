@@ -49,12 +49,19 @@ request.interceptors.response.use(
     return res
   },
   error => {
-    if (error.response?.status === 401) {
+    const status = error.response?.status
+    // 后端在 4xx / 5xx 时同样返回统一 Result（含友好 message），优先取它。
+    // 若直接用 error.message，用户会看到 axios 的英文技术信息，
+    // 例如 429 显示成 "Request failed with status code 429"，
+    // 而 403「权限不足」、429「请求过于频繁」这类提示本应由后端给出。
+    const serverMessage = error.response?.data?.message
+
+    if (status === 401) {
       localStorage.removeItem('token')
       localStorage.removeItem('userInfo')
       window.location.href = '/login'
     }
-    ElMessage.error(error.message || '网络异常')
+    ElMessage.error(serverMessage || error.message || '网络异常')
     return Promise.reject(error)
   }
 )
