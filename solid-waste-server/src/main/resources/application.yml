@@ -23,6 +23,19 @@ spring:
       idle-timeout: 300000
       max-lifetime: 1200000
 
+  # 数据库结构版本化 —— 迁移脚本位于 classpath:db/migration
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # 引入 Flyway 之前就已存在的数据库：首次启动时把 V1 基线标记为「已应用」，
+    # 只执行 V2 及之后的增量迁移；全新数据库则会从 V1 开始完整执行。
+    baseline-on-migrate: true
+    baseline-version: 1
+    # 校验历史记录与脚本是否一致，避免迁移文件被事后篡改
+    validate-on-migrate: true
+    # 找不到迁移目录时直接失败，防止「静默什么都没执行」
+    fail-on-missing-locations: true
+
   # Redis 连接信息同样由 profile 提供
   data:
     redis:
