@@ -3,7 +3,7 @@
 > 基线：`ff28eb0`（2026-09-22）
 > 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
 > 状态标记：⬜ 待办 ／ ✅ 已修复
-> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-5、P1-6、P1-7、P1-9、P1-10、P1-11、P1-12、P1-13，P1 待办剩 4 条
+> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-3、P1-5、P1-6、P1-7、P1-9、P1-10、P1-11、P1-12、P1-13、P1-14，P1 待办剩 2 条
 
 ---
 
@@ -58,11 +58,30 @@
   （提示"登录尝试过于频繁，请在 15 分钟后重试"）；对照账号不受影响（按用户名隔离）；
   Redis 中确认存在 `login:fail:<user>` = 5 与 `login:lock:<user>`（TTL 796s，类型 string 值 `"1"`）。
 
-### P1-3 ⬜ 无审计留痕
+### P1-3 ✅ 无审计留痕 —— 已修复
 
-- **证据**：全项目 `createdBy` / `updatedBy` / `AuditLog` grep **0 命中**。
-- **影响**：企业审核、固废发布/下架、订单状态变更都无法追溯操作人，出问题无法定责。
-- **建议**：用 MyBatis-Plus `MetaObjectHandler` 自动填充 `created_by` / `updated_by`；关键业务叠加 AOP 操作日志。
+- **证据（修复前）**：全项目 `createdBy` / `updatedBy` / `AuditLog` grep **0 命中**；
+  业务表只有 create_time / update_time，只能回答"什么时候"，无法回答"谁做的"。
+- **影响**：企业审核、固废发布与下架、订单状态流转均无法定责。
+- **修复**：
+  1. `BaseEntity` 新增 `createdBy` / `updatedBy`（`@TableField(fill = ...)`），由新增的
+     `AuditMetaObjectHandler` 从当前 JWT 身份自动填充，业务代码无感知；因**所有实体都继承
+     BaseEntity**，10 张表一次性受益；
+  2. 表结构变更脚本 `docs/sql/2026-09-22-add-audit-columns.sql`（10 张表各加两列，
+     执行前已 mysqldump 备份）；
+  3. 取不到身份时**保持 NULL** —— 注册、定时任务等没有"操作人"概念，不应硬编码成 0/1 污染数据。
+- **顺带修复的既有缺陷**：`BaseEntity` 早已声明时间字段的 `@TableField(fill = ...)`，
+  但项目**从来没有 MetaObjectHandler 实现**，这两个注解形同虚设、字段从未被填充，
+  只能依赖数据库默认值；实测 `t_waste_info` 的 create_time / update_time 长期为 NULL。
+  已在同一 handler 中补齐，并留下修复前后对照：
+  | 固废 id | created_by | create_time |
+  | --- | --- | --- |
+  | 14 | 38 | **NULL**（修复前创建） |
+  | 16 | 40 | **2026-09-22 22:38:45**（修复后创建） |
+- **验证（实测）**：注册用户 → `t_user.created_by` 为 **NULL**（符合设计）；
+  发布 + 更新固废 → `t_waste_info.created_by/updated_by` = 该用户 ID，且时间字段已填充。
+- **遗留**：只记录"最后一个"更新人，未保留变更前后的值。若需要完整变更历史
+  （谁在何时把 X 从 A 改成 B），需独立的操作日志表 + AOP 拦截，属独立工作量。
 
 ### P1-4 ⬜ 管理端企业列表为内存分页
 
@@ -199,14 +218,23 @@
 - **修复**：`AiConfig#vectorStore` 改为 `@Value` 注入上述五项，让 yml 成为唯一事实来源，默认值与原硬编码一致。
 - **验证**：全模块编译打包 SUCCESS + 全量 167 个单元测试通过（0 失败 0 错误）。
 
-### P1-14 ⬜ AI 对话接口完全匿名开放，存在 API 额度被刷风险
+### P1-14 ✅ AI 对话接口完全匿名开放，存在 API 额度被刷风险 —— 已修复
 
-- **证据**：`AiController` 的 `/api/public/ai/chat` 位于公开白名单内（`SecurityWhitelist.PUBLIC_PATHS`
-  含 `/api/public/**`），任何未登录者均可调用，后端会真实请求 DeepSeek API。
+- **证据（修复前）**：`AiController` 的 `/api/public/ai/chat` 位于公开白名单内
+  （`SecurityWhitelist.PUBLIC_PATHS` 含 `/api/public/**`），任何未登录者均可调用，
+  后端会真实请求 DeepSeek API。
 - **影响**：这不是数据泄露，而是**成本与滥用风险** —— 匿名脚本可无上限消耗付费 LLM 额度，
-  且现有登录限流（P1-2）对匿名调用完全不适用。同时接口响应耗时较长，也容易被用作资源耗尽手段。
-- **建议**：为该接口单独加匿名调用限流（按 IP，可复用 Redis）；或改为需登录后使用；
-  至少补充调用量监控与配额告警。
+  且登录限流（P1-2）对匿名调用完全不适用。
+- **修复**：
+  1. 新增通用 `RedisRateLimiter`（common）：固定窗口计数，窗口从首次请求起算，
+     由 TTL 自动过期；Redis 异常时 fail-open（与登录限流取舍保持一致）；
+  2. 新增 `RateLimitExceededException` + 全局异常处理器，映射为 **HTTP 429**；
+  3. `AiController.chat` 按客户端 IP 限流 **20 次/分钟**，超限直接 429，**不再调用下游 LLM**。
+- **安全前提（重要）**：限流维度取 `X-Forwarded-For` 第一段，这要求应用部署在**可信反向代理
+  之后**、且由代理负责剥离客户端自带的同名请求头；若应用直接对外暴露而网关未做处理，
+  攻击者可伪造该头绕过限流。该风险已写入代码注释。
+- **验证（实测）**：连续匿名调用，**第 21 次返回 429**（阈值 20，前 20 次均已计入
+  Redis 的 `rate:ai:chat:<ip>`）。
 
 ---
 
