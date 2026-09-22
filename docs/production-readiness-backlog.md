@@ -1,0 +1,148 @@
+# 生产级差距清单（Production Readiness Backlog）
+
+> 基线：`ff28eb0`（2026-09-22）
+> 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
+> 状态标记：⬜ 待办 ／ ✅ 已修复
+
+---
+
+## P0（已全部收口）
+
+| 编号 | 问题 | 修复方式 | 提交 |
+|---|---|---|---|
+| P0-1 | 注册接口可自选 `ADMIN` 角色（提权） | 角色白名单，仅允许 `PRODUCER`/`DISPOSER` | `fe91fc8` |
+| P0-2 | 多接口 IDOR：身份取自请求参数，可越权读写他人数据 | 身份改取自 JWT，服务层补归属校验（403） | `01fa09a` |
+| P0-3 | 接单 check-then-act 竞态，可重复接单 | 改为条件更新原子抢占（`UPDATE ... WHERE status=PUBLISHED`） | `01fa09a` |
+
+**验证依据**：167 个单元测试全绿；E2E 脚本 `docs/scripts/e2e-p0-verification.mjs`；
+并发实测「修复前 4 请求 → 4 单重复；修复后 → 恰好 1 成功」。
+
+---
+
+## P1（待办）
+
+### P1-1 ⬜ 无方法级授权注解，越权防护全靠手写
+
+- **证据**：`SecurityConfig.java:43` 已启用 `@EnableMethodSecurity`，但全项目 `@PreAuthorize` 使用数为 **0**（grep 仅命中该行注释本身）。
+- **影响**：启用注解却不用，等于每新增一个接口都得记得手写归属校验，漏一处就是新的 IDOR —— P0-2 正是这样产生的。
+- **建议**：ADMIN 专属接口补 `@PreAuthorize("hasRole('ADMIN')")`；把「当前用户是否持有该资源」抽成可复用校验组件。
+
+### P1-2 ⬜ 登录限流为单机内存实现，且无淘汰上限
+
+- **证据**：`LoginRateLimiter.java:27` 使用 `ConcurrentHashMap<String, AttemptRecord>`；条目仅在 `isLocked()` / `clearAttempts()` 被调用时才移除。
+- **影响**：① 多实例部署下限流失效；② 攻击者用海量不同用户名调用 `recordFailure`，map 会**无限增长且不自动过期**（内存 DoS）。
+- **建议**：迁移到 Redis（本项目缓存 Redis 已就绪）+ 固定窗口/令牌桶；退一步也至少要加最大条目数 + 定时清理。
+
+### P1-3 ⬜ 无审计留痕
+
+- **证据**：全项目 `createdBy` / `updatedBy` / `AuditLog` grep **0 命中**。
+- **影响**：企业审核、固废发布/下架、订单状态变更都无法追溯操作人，出问题无法定责。
+- **建议**：用 MyBatis-Plus `MetaObjectHandler` 自动填充 `created_by` / `updated_by`；关键业务叠加 AOP 操作日志。
+
+### P1-4 ⬜ 管理端企业列表为内存分页
+
+- **证据**：`AdminEnterpriseController.java:111-125` —— 先查全量、内存排序、再 `subList` 切页，`total` 直接取 `all.size()`。
+- **影响**：数据量上来后是全表扫描 + 内存排序，OOM / 慢查询风险。
+- **建议**：下沉为 SQL 分页（两表 `UNION ALL` 或分查合并）。
+
+### P1-5 ⬜ 分页参数无上限
+
+- **证据**：各 Controller 的 `page` / `size` 未见范围校验。
+- **影响**：`size=100000` 可直接拖垮 DB 与应用内存。
+- **建议**：统一限制 `size ≤ 100`（拦截器或 `PageResult` 构造处兜底）。
+
+### P1-6 ⬜ 可观测性缺失
+
+- **证据**：pom 中无 `spring-boot-starter-actuator` / `micrometer`（grep 0 命中）；
+  `application.yml:72` 为 `log-impl: org.apache.ibatis.logging.stdout.StdOutImpl`。
+- **影响**：无健康检查/指标端点，无法接 K8s 探针或监控告警；`StdOutImpl` 会把每条 SQL 打到控制台，生产环境严重拖慢并淹没日志。
+- **建议**：引入 actuator + `logback-spring.xml`（滚动、分环境级别）；生产关闭 `StdOutImpl`。
+
+### P1-7 ⬜ 配置未分环境，且存在敏感默认值
+
+- **证据**：只有单个 `application.yml`；`application.yml:14` 为 `password: ${DB_PASSWORD:123456}`；
+  `application.yml:12` 的 JDBC URL 硬编码 `localhost:3306`。
+- **影响**：生产若漏注入环境变量会**静默使用 123456**；无法区分 dev/prod。
+- **建议**：拆 `application-dev.yml` / `application-prod.yml`；去掉密码默认值（缺失即启动失败，快速暴露）；URL 变量化。
+
+### P1-8 ⬜ JWT 无吊销与刷新机制
+
+- **证据**：`refreshToken` / `revoke` / `blacklist` grep **0 命中**；`application.yml:83` `expiration: 86400000`（24h）；前端 token 存 localStorage。
+- **影响**：注销、改密、管理员禁用账号后，已签发 token 仍可用满 24 小时；localStorage 易受 XSS 窃取。
+- **建议**：短期 access token + refresh token；Redis 黑名单（缓存 Redis 已就绪，实现成本已降低）；改 HttpOnly + Secure Cookie。
+
+### P1-9 ✅ 打包产物不可执行（`java -jar` 失败）—— 已修复
+
+- **证据（修复前实测）**：
+
+  | 检查项 | 结果 |
+  | --- | --- |
+  | `solid-waste-server-1.0.0.jar` | 21,465 字节（瘦 jar） |
+  | `MANIFEST.MF` | 仅 4 行基础信息，无 `Main-Class` / `Start-Class` |
+  | `BOOT-INF/` | 不存在（fat jar 的标志） |
+  | `java -jar` | exit 1：「没有主清单属性」 |
+
+- **根因**：本项目**未继承 `spring-boot-starter-parent`**。`repackage` goal 的默认执行绑定由 parent 的
+  `pluginManagement` 提供；本项目 `pom.xml:167-182` 的 `pluginManagement` 只声明了 `version` 与 lombok
+  `exclude`，`solid-waste-server/pom.xml` 中虽引用了插件却**未声明 execution** → repackage 从未执行。
+- **修复**：在 `solid-waste-server/pom.xml` 中显式声明 `repackage` execution。
+
+### P1-10 ⬜ 交付物与工程化缺失
+
+- **证据**：无 `Dockerfile`、无 `mvnw`（Maven Wrapper）、无 `.gitattributes`、无 CI 配置（`.github/`、`Jenkinsfile` 均不存在）。
+- **影响**：构建强依赖本机环境（本项目已因 JDK 版本不一致踩过坑）；无自动化门禁；跨平台协作时行尾会漂移（当前 git 持续告警 LF→CRLF）。
+- **建议**：补 Maven Wrapper、Dockerfile、CI（构建 + 测试）、`.gitattributes`；数据库变更可引入 Flyway 版本化。
+
+### P1-11 ⬜ 异常分类不精细
+
+- **证据**：`GlobalExceptionHandler.java` 只覆盖 `BusinessException`、`BindException`、`Exception` 三类。
+- **影响**：响应格式**是**统一的（有兜底），但语义错误被归为 500 —— 例如 `MethodArgumentTypeMismatchException`
+  （`/api/waste/abc` 传非数字 ID）会返回「服务器内部错误，请联系管理员」而不是 400，既误导排查又污染错误率指标。
+- **建议**：补 `MethodArgumentTypeMismatchException`、`HttpMessageNotReadableException`、
+  `HttpRequestMethodNotSupportedException` 等映射为 4xx。
+
+### P1-12 ⬜ Spring Security 默认内存用户未排除
+
+- **证据**：以打包产物启动时日志出现
+  `Using generated security password: 788a7200-...` 及
+  `Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager`。
+- **影响**：`UserDetailsServiceAutoConfiguration` 仍在生效，容器里注册了一个用户名 `user` 的账号，
+  且随机密码会打印到日志。本项目鉴权走自定义 JWT 过滤器，但只要某处启用了表单/Basic 认证，
+  就等于凭空多出一个可用入口。
+- **建议**：`@SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)`，
+  或显式提供自己的 `UserDetailsService` / `AuthenticationManager`。
+
+### P1-13 ✅ 向量库连接硬编码，导致 yml 配置整段失效 —— 已修复
+
+- **证据（修复前）**：`AiConfig.java:70` 为 `new JedisPooled("localhost", 16379)`，
+  `:72-74` 硬编码 `indexName("solid-waste-rag")` / `prefix("kb:")` / `initializeSchema(true)`；
+  而 `application.yml` 中 `spring.ai.vectorstore.redis.*` 五项配置一应俱全，却**从不被读取**。
+- **影响**：典型的「改配置不生效」陷阱 —— 运维改了 yml 却发现行为不变，极易误判为缓存或重启问题；
+  切换向量库实例必须改代码重新打包。
+- **修复**：`AiConfig#vectorStore` 改为 `@Value` 注入上述五项，让 yml 成为唯一事实来源，默认值与原硬编码一致。
+- **验证**：全模块编译打包 SUCCESS + 全量 167 个单元测试通过（0 失败 0 错误）。
+
+---
+
+## P2（可选优化）
+
+- ⬜ SpringDoc 的 `/v3/api-docs` 与 `swagger-ui` 默认开启（启动日志已主动提示），生产环境应通过配置关闭。
+- ⬜ `AiConfig` 中 `JedisPooled` 是方法内局部变量，未纳入 Spring 生命周期管理（连接池不随上下文关闭释放）。
+- ⬜ 向量库连接不支持密码（`spring.ai.vectorstore.redis.password` 未接入）。
+- ⬜ `application.yml` 中 `spring.ai.openai.chat.options.model: deepseek-v4-flash` 需与实际可用模型名核对。
+- ⬜ `solid-waste-web/dist/` 构建产物入库，建议改由 CI 产出。
+- ⬜ 缺 `.gitattributes`，当前每次 `git add` 都产生 LF/CRLF 告警。
+
+---
+
+## 复核记录：对有疑问条目的实测结论
+
+整理本清单时对可疑条目做了实测，以下更正了**此前审计中的错误结论**，避免账本失真：
+
+| 原结论 | 实测结果 |
+| --- | --- |
+| 缓存无 TTL | ❌ **错误**。`RouteServiceImpl.java:116-117` 写入时显式设置了 24 小时 TTL（`ROUTE_CACHE_TTL_HOURS, TimeUnit.HOURS`）。 |
+| 未处理异常返回非统一格式 | ⚠️ **不准确**。`GlobalExceptionHandler` 有 `@ExceptionHandler(Exception.class)` 兜底并返回统一 `Result`；真正的问题是异常**分类**不精细，已改写为 P1-11。 |
+| jar 不可执行 | ✅ **成立**。经 `MANIFEST` / `BOOT-INF` / `java -jar` 三重实测确认，根因与修复见 P1-9。 |
+
+> 教训：`spring-boot-maven-plugin`「已声明」≠「已生效」；涉及构建产物必须实际执行 `mvn package` 并检查产物，不能凭 POM 推断。
