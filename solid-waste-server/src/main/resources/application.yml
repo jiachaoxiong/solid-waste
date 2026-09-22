@@ -21,7 +21,8 @@ spring:
   data:
     redis:
       host: ${REDIS_HOST:localhost}
-      port: 6379
+      # 默认 6380（本项目专属容器 docker-compose.yml 映射的端口），刻意避开 6379
+      port: ${REDIS_PORT:6380}
       password: ${REDIS_PASSWORD:}
       database: 0
       lettuce:

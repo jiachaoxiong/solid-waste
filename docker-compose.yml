@@ -1,0 +1,71 @@
+# ===== 京津冀典型固废综合管理系统 — 本地开发依赖 =====
+#
+# 用法：
+#   docker compose up -d        启动
+#   docker compose ps           查看状态
+#   docker compose logs -f      跟踪日志
+#   docker compose down         停止（保留数据卷）
+#   docker compose down -v      停止并删除数据卷（清空缓存）
+#
+# 隔离说明：
+#   本文件定义的容器名 / 网络 / 数据卷 全部带 solid-waste 前缀，
+#   端口使用 6380（而非默认 6379），与同机其他项目（qcg-*、hospital-* 等）完全隔离。
+#   绝不要为了本项目的依赖去启动或复用其他项目的容器。
+#
+# 关于向量库：
+#   Spring AI 的 Redis 向量存储需要 RediSearch 模块，普通 redis 镜像不支持，
+#   必须使用 redis/redis-stack-server（本项目约定端口 16379）。
+#   若机器上已有名为 redis-stack 的容器在 16379 运行，直接复用它即可，
+#   不要在本文件里重复定义同名服务；如需改由 compose 统一管理，
+#   请先 `docker rm -f redis-stack`，再取消下面 redis-stack 服务的注释。
+
+name: solid-waste
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: solid-waste-redis
+    restart: unless-stopped
+    ports:
+      # 宿主机 6380 -> 容器 6379。刻意避开 6379，防止误连其他项目的 Redis。
+      - "6380:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - solid-waste-net
+
+  # ── 以下为可选的向量库服务，默认不启用（避免与已有 redis-stack 容器同名冲突）──
+  # redis-stack:
+  #   image: redis/redis-stack-server:latest
+  #   container_name: solid-waste-redis-stack
+  #   restart: unless-stopped
+  #   ports:
+  #     - "16379:6379"
+  #   volumes:
+  #     - redis-stack-data:/data
+  #   networks:
+  #     - solid-waste-net
+
+volumes:
+  redis-data:
+    name: solid-waste-redis-data
+  # redis-stack-data:
+  #   name: solid-waste-redis-stack-data
+
+networks:
+  solid-waste-net:
+    name: solid-waste-net
+    driver: bridge
