@@ -1,0 +1,50 @@
+# ===== 生产环境配置 =====
+#
+# 激活方式：SPRING_PROFILES_ACTIVE=prod
+#
+# 设计原则：本文件**不提供任何连接信息的默认值**。
+# 缺少必需的环境变量时应用会直接启动失败 —— 这是刻意为之：
+# 宁可起不来，也绝不能静默连到错误的数据库，或用弱默认密码连上生产库。
+
+spring:
+  datasource:
+    # 完整 JDBC URL 由环境变量提供，例如：
+    # jdbc:mysql://db-host:3306/solid_waste?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=true
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+
+  data:
+    redis:
+      # host 必须显式提供：连错 Redis 属于静默故障，风险最高
+      host: ${REDIS_HOST}
+      # 端口给标准默认值即可 —— 端口写错只会连不上并立即报错，不存在静默连错风险；
+      # 若写成无默认的 ${REDIS_PORT}，int 属性绑定失败时只会报 NumberFormatException，
+      # 反而掩盖"缺少环境变量"这一真实原因
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+
+  ai:
+    openai:
+      # 生产必须提供真实的 LLM Key，不使用占位符
+      api-key: ${DEEPSEEK_API_KEY}
+    embedding:
+      qwen:
+        api-key: ${QWEN_API_KEY}
+    vectorstore:
+      redis:
+        host: ${REDIS_STACK_HOST}
+        port: ${REDIS_STACK_PORT:16379}
+
+jwt:
+  # 必须注入强随机密钥，缺失即启动失败
+  secret: ${JWT_SECRET}
+
+# 生产关闭接口文档，避免对外暴露内部接口清单
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+knife4j:
+  enable: false

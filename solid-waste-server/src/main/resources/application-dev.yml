@@ -1,0 +1,33 @@
+# ===== 本地开发配置（默认激活）=====
+#
+# 本 profile 提供本机默认值，保证 clone 后可直接启动：
+#   MySQL  —— 本机 3306
+#   Redis  —— 本项目专属容器 solid-waste-redis（6380，见 docker-compose.yml）
+#   Redis Stack —— 向量库（16379）
+#
+# 这里的默认值**仅用于本地开发**。生产环境请使用 prod profile
+# （SPRING_PROFILES_ACTIVE=prod），它会强制要求注入全部连接信息。
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:solid_waste}?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
+    username: ${DB_USERNAME:root}
+    # 本地开发默认密码；生产 profile 无此默认值
+    password: ${DB_PASSWORD:123456}
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      # 6380 为本项目专属容器 docker-compose.yml 映射的端口，刻意避开默认 6379
+      port: ${REDIS_PORT:6380}
+      password: ${REDIS_PASSWORD:}
+
+  ai:
+    vectorstore:
+      redis:
+        host: ${REDIS_STACK_HOST:localhost}
+        port: ${REDIS_STACK_PORT:16379}
+
+jwt:
+  # 仅供本地开发的固定弱密钥。生产必须通过 JWT_SECRET 注入强随机值（openssl rand -base64 32）
+  secret: ${JWT_SECRET:dev-only-insecure-secret-change-me-in-production-please}

@@ -1,29 +1,31 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 
 spring:
   application:
     name: solid-waste
+  # 默认激活 dev，保证 clone 下来开箱即用；
+  # 生产环境必须显式指定 SPRING_PROFILES_ACTIVE=prod（见 application-prod.yml）
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
+
+  # 数据源连接信息（url / username / password）由各 profile 提供：
+  #   dev  —— 本机默认值，开箱即用
+  #   prod —— 全部来自环境变量，缺失即启动失败
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/solid_waste?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:123456}
     hikari:
       minimum-idle: 5
       maximum-pool-size: 20
       idle-timeout: 300000
       max-lifetime: 1200000
 
+  # Redis 连接信息同样由 profile 提供
   data:
     redis:
-      host: ${REDIS_HOST:localhost}
-      # 默认 6380（本项目专属容器 docker-compose.yml 映射的端口），刻意避开 6379
-      port: ${REDIS_PORT:6380}
-      password: ${REDIS_PASSWORD:}
       database: 0
       lettuce:
         pool:
@@ -32,7 +34,7 @@ spring:
           min-idle: 0
       timeout: 5000ms
 
-  # Spring AI 配置
+  # ===== Spring AI 配置（与部署环境无关，保留在公共配置）=====
   ai:
     # DeepSeek 作为主 LLM（OpenAI 兼容协议）
     openai:
@@ -53,13 +55,11 @@ spring:
         base-url: https://dashscope.aliyuncs.com/compatible-mode
         model: text-embedding-v3
 
-    # Redis Stack 向量存储（Docker 容器，端口 16379）
+    # Redis Stack 向量存储
     # 注意：以下各项由 AiConfig#vectorStore 手动读取（本项目绕过 Spring AI 自动配置），
-    #      因此修改此处即可生效，无需改动 Java 代码。
+    #      因此修改此处即可生效，无需改动 Java 代码。host / port 由 profile 提供。
     vectorstore:
       redis:
-        host: ${REDIS_STACK_HOST:localhost}
-        port: ${REDIS_STACK_PORT:16379}
         initialize-schema: true
         index: solid-waste-rag
         prefix: "kb:"
@@ -80,13 +80,11 @@ mybatis-plus:
       logic-delete-value: 1
       logic-not-delete-value: 0
 
-# JWT 配置（生产环境必须通过环境变量覆盖 secret）
+# JWT：secret 由 profile 提供（dev 有本地默认值，prod 必须注入强随机值）
 jwt:
-  secret: ${JWT_SECRET}
   expiration: 86400000
 
-
-# Knife4j API 文档
+# Knife4j / OpenAPI 文档
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
