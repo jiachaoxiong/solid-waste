@@ -1,0 +1,105 @@
+package com.solidwaste.common;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+
+import java.lang.reflect.Method;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 全局异常处理器单元测试 —— 重点验证「客户端过错」是否落到了 4xx，而不是被兜底成 500。
+ * <p>
+ * 回归背景：缺少这些处理器时，像 {@code /api/waste/abc}（ID 传非数字）这类请求会返回
+ * 500「服务器内部错误」，既误导排查方向，又污染服务端错误率指标。
+ */
+@DisplayName("全局异常处理器 GlobalExceptionHandler 单元测试")
+class GlobalExceptionHandlerTest {
+
+    private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+    /** 仅用于构造 MethodParameter 的占位方法 */
+    @SuppressWarnings("unused")
+    private void placeholder(Long id) {
+    }
+
+    private MethodParameter methodParameter() throws NoSuchMethodException {
+        Method method = GlobalExceptionHandlerTest.class.getDeclaredMethod("placeholder", Long.class);
+        return new MethodParameter(method, 0);
+    }
+
+    @Test
+    @DisplayName("参数类型不匹配 → 400，且提示包含参数名")
+    void shouldReturn400OnTypeMismatch() throws Exception {
+        MethodArgumentTypeMismatchException e = new MethodArgumentTypeMismatchException(
+                "abc", Long.class, "id", methodParameter(), new NumberFormatException("For input string: abc"));
+
+        Result<Void> result = handler.handleTypeMismatch(e);
+
+        assertThat(result.getCode()).isEqualTo(400);
+        assertThat(result.getMessage()).contains("id");
+    }
+
+    @Test
+    @DisplayName("请求体无法解析 → 400")
+    void shouldReturn400OnUnreadableBody() {
+        Result<Void> result = handler.handleMessageNotReadable(
+                new HttpMessageNotReadableException("bad json"));
+
+        assertThat(result.getCode()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("缺少必需参数 → 400，且提示包含参数名")
+    void shouldReturn400OnMissingParameter() {
+        Result<Void> result = handler.handleMissingParameter(
+                new MissingServletRequestParameterException("wasteId", "Long"));
+
+        assertThat(result.getCode()).isEqualTo(400);
+        assertThat(result.getMessage()).contains("wasteId");
+    }
+
+    @Test
+    @DisplayName("请求方法不支持 → 405")
+    void shouldReturn405OnMethodNotSupported() {
+        Result<Void> result = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("DELETE"));
+
+        assertThat(result.getCode()).isEqualTo(405);
+        assertThat(result.getMessage()).contains("DELETE");
+    }
+
+    @Test
+    @DisplayName("路径不存在 → 404")
+    void shouldReturn404OnNoResourceFound() {
+        Result<Void> result = handler.handleNoResourceFound(
+                new NoResourceFoundException(HttpMethod.GET, "/api/not-exist"));
+
+        assertThat(result.getCode()).isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("业务异常仍按其自身错误码返回")
+    void shouldKeepBusinessExceptionCode() {
+        Result<Void> result = handler.handleBusinessException(new BusinessException(403, "无权访问该资源"));
+
+        assertThat(result.getCode()).isEqualTo(403);
+        assertThat(result.getMessage()).isEqualTo("无权访问该资源");
+    }
+
+    @Test
+    @DisplayName("未知异常 → 500，且不向前端泄露内部细节")
+    void shouldReturn500WithoutLeakingInternals() {
+        Result<Void> result = handler.handleException(new IllegalStateException("内部堆栈细节不应外泄"));
+
+        assertThat(result.getCode()).isEqualTo(500);
+        assertThat(result.getMessage()).doesNotContain("内部堆栈细节");
+    }
+}
