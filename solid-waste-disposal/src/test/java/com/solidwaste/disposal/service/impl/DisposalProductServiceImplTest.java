@@ -5,6 +5,8 @@ import com.solidwaste.common.BusinessException;
 import com.solidwaste.disposal.dto.DisposalProductDTO;
 import com.solidwaste.disposal.entity.DisposalProduct;
 import com.solidwaste.disposal.mapper.DisposalProductMapper;
+import com.solidwaste.enterprise.entity.DisposerEnterprise;
+import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -35,8 +37,22 @@ class DisposalProductServiceImplTest {
     @Mock
     private DisposalProductMapper productMapper;
 
+    @Mock
+    private DisposerEnterpriseMapper disposerEnterpriseMapper;
+
     @InjectMocks
     private DisposalProductServiceImpl productService;
+
+    /** 测试用的「当前登录用户ID」（处置企业用户） */
+    private static final Long DISPOSER_USER_ID = 6L;
+
+    /** 构造处置企业实体（仅设置归属校验所需字段） */
+    private static DisposerEnterprise buildDisposerEnterprise(Long enterpriseId, Long userId) {
+        DisposerEnterprise enterprise = new DisposerEnterprise();
+        enterprise.setId(enterpriseId);
+        enterprise.setUserId(userId);
+        return enterprise;
+    }
 
     // ==================== 查询产品列表测试 ====================
 
@@ -155,13 +171,16 @@ class DisposalProductServiceImplTest {
 
             when(productMapper.selectById(productId)).thenReturn(existing);
             when(productMapper.updateById(any(DisposalProduct.class))).thenReturn(1);
+            // 归属校验：当前登录用户绑定企业10，与产品的 disposerId 一致
+            when(disposerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildDisposerEnterprise(10L, DISPOSER_USER_ID));
 
             DisposalProductDTO dto = new DisposalProductDTO();
             dto.setProductName("新名称");
             dto.setProductDesc("新描述");
 
             // When
-            productService.update(productId, dto);
+            productService.update(productId, DISPOSER_USER_ID, dto);
 
             // Then
             ArgumentCaptor<DisposalProduct> captor = ArgumentCaptor.forClass(DisposalProduct.class);
@@ -181,10 +200,35 @@ class DisposalProductServiceImplTest {
             dto.setProductName("不存在");
 
             // When & Then
-            assertThatThrownBy(() -> productService.update(productId, dto))
+            assertThatThrownBy(() -> productService.update(productId, DISPOSER_USER_ID, dto))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("产品不存在");
 
+            verify(productMapper, never()).updateById(any(DisposalProduct.class));
+        }
+
+        @Test
+        @DisplayName("越权修改：非本企业的产品应被拒绝（403）")
+        void shouldRejectUpdateWhenNotOwner() {
+            // Given：产品属于企业10，当前登录用户绑定企业99
+            Long productId = 1L;
+            DisposalProduct othersProduct = new DisposalProduct();
+            othersProduct.setId(productId);
+            othersProduct.setDisposerId(10L);
+
+            when(productMapper.selectById(productId)).thenReturn(othersProduct);
+            when(disposerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildDisposerEnterprise(99L, DISPOSER_USER_ID));
+
+            DisposalProductDTO dto = new DisposalProductDTO();
+            dto.setProductName("越权改名");
+
+            // When & Then
+            assertThatThrownBy(() -> productService.update(productId, DISPOSER_USER_ID, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("无权操作此产品")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
             verify(productMapper, never()).updateById(any(DisposalProduct.class));
         }
     }
@@ -202,13 +246,16 @@ class DisposalProductServiceImplTest {
             Long productId = 1L;
             DisposalProduct product = new DisposalProduct();
             product.setId(productId);
+            product.setDisposerId(10L);
             product.setStatus(1); // 上架中
 
             when(productMapper.selectById(productId)).thenReturn(product);
             when(productMapper.updateById(any(DisposalProduct.class))).thenReturn(1);
+            when(disposerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildDisposerEnterprise(10L, DISPOSER_USER_ID));
 
             // When
-            productService.delete(productId);
+            productService.delete(productId, DISPOSER_USER_ID);
 
             // Then：状态应为下架(0)
             ArgumentCaptor<DisposalProduct> captor = ArgumentCaptor.forClass(DisposalProduct.class);
@@ -224,7 +271,7 @@ class DisposalProductServiceImplTest {
             when(productMapper.selectById(productId)).thenReturn(null);
 
             // When & Then
-            assertThatThrownBy(() -> productService.delete(productId))
+            assertThatThrownBy(() -> productService.delete(productId, DISPOSER_USER_ID))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("产品不存在");
 

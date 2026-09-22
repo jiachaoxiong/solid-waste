@@ -8,6 +8,7 @@ import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.CurrentUserUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -36,23 +37,35 @@ public class AiController {
     private final KnowledgeService knowledgeService;
 
     /**
+     * 解析调用方用户ID —— 优先取 JWT 身份，匿名访问时返回 0
+     * <p>
+     * 本接口是公开接口（未登录也能用），因此不能强制登录；
+     * 但只要携带了有效 Token，就必须使用 Token 中的身份，
+     * <b>不能接受客户端传入的 userId</b>（否则可冒用他人会话历史）。
+     *
+     * @return 当前登录用户ID，匿名时返回 0
+     */
+    private Long currentUserIdOrAnonymous() {
+        Long userId = CurrentUserUtil.getUserIdOrNull();
+        return userId == null ? 0L : userId;
+    }
+
+    /**
      * AI 智能客服对话（公开接口，无需登录）
      * <p>
      * 接收用户问题，调用 ChatService 执行 RAG 流程，返回 AI 生成的回答
      * 以及引用的知识库来源。如果前端未提供 sessionId，则自动生成 UUID。
      *
      * @param request 包含问题、会话ID、可选的知识库ID
-     * @param userId  可选用户ID，未登录时默认为0
      * @return 包含 AI 回答文本和引用来源的响应
      */
     @PostMapping("/public/ai/chat")
-    public Result<ChatResponseVO> chat(@RequestBody ChatRequestDTO request,
-                                       @RequestParam(required = false, defaultValue = "0") Long userId) {
+    public Result<ChatResponseVO> chat(@RequestBody ChatRequestDTO request) {
         // 如果没有会话ID，自动生成一个 UUID 作为新会话标识
         if (request.getSessionId() == null || request.getSessionId().isBlank()) {
             request.setSessionId(UUID.randomUUID().toString());
         }
-        return Result.ok(chatService.chat(userId, request));
+        return Result.ok(chatService.chat(currentUserIdOrAnonymous(), request));
     }
 
     /**

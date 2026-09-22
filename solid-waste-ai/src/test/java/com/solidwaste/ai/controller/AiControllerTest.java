@@ -18,6 +18,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -96,17 +99,48 @@ class AiControllerTest {
                     .sources(List.of())
                     .sessionId("test-session-abc")
                     .build();
-            when(chatService.chat(eq(1L), any(ChatRequestDTO.class))).thenReturn(responseVO);
+            // 未携带 Token 时为匿名访问，身份为 0（userId 已不再由请求参数传入）
+            when(chatService.chat(eq(0L), any(ChatRequestDTO.class))).thenReturn(responseVO);
 
             // 执行请求并验证
             mockMvc.perform(post("/api/public/ai/chat")
-                            .param("userId", "1")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(objectMapper.writeValueAsString(requestDTO)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.answer").value("固废分类包括工业固废、建筑垃圾等四大类。"))
                     .andExpect(jsonPath("$.data.sessionId").value("test-session-abc"));
+        }
+
+        /**
+         * 测试：已登录时以 Token 身份为准
+         * 验证即使请求参数伪造 userId，也只会使用 Token 中的身份（修复越权访问）
+         */
+        @Test
+        @DisplayName("智能客服对话 - 已登录时使用 Token 身份并忽略伪造的 userId 参数")
+        void shouldUseTokenIdentityAndIgnoreUserIdParam() throws Exception {
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("我的固废订单");
+            requestDTO.setSessionId("s1");
+
+            when(chatService.chat(eq(1L), any(ChatRequestDTO.class))).thenReturn(
+                    ChatResponseVO.builder().answer("ok").sources(List.of()).sessionId("s1").build());
+
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken("1", null,
+                            List.of(new SimpleGrantedAuthority("ROLE_PRODUCER"))));
+            try {
+                mockMvc.perform(post("/api/public/ai/chat")
+                                .param("userId", "999")   // 伪造他人ID，必须被忽略
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(requestDTO)))
+                        .andExpect(status().isOk());
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+
+            // 必须以 Token 中的 1L 调用，而不是参数里的 999
+            verify(chatService).chat(eq(1L), any(ChatRequestDTO.class));
         }
 
         /**
@@ -125,7 +159,6 @@ class AiControllerTest {
             );
 
             mockMvc.perform(post("/api/public/ai/chat")
-                            .param("userId", "0")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(objectMapper.writeValueAsString(requestDTO)))
                     .andExpect(status().isOk())

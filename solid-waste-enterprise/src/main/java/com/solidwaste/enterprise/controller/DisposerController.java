@@ -1,6 +1,7 @@
 package com.solidwaste.enterprise.controller;
 
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.enterprise.dto.DisposerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.service.DisposerEnterpriseService;
@@ -33,15 +34,14 @@ public class DisposerController {
     /**
      * 获取当前处置企业信息
      * <p>
-     * 根据用户ID查询关联的处置企业信息，结果自动缓存到 Redis 中，
-     * 缓存 key 为 "enterprise::disposer:userId:{userId}"。
+     * 身份取自 JWT（{@link CurrentUserUtil}），<b>不再接受客户端传入 userId</b>。
+     * 结果自动缓存到 Redis，缓存 key 为 "enterprise::disposer:userId:{userId}"。
      *
-     * @param userId 当前登录用户ID
      * @return 处置企业完整信息
      */
     @GetMapping("/info")
-    public Result<DisposerEnterprise> getInfo(@RequestParam Long userId) {
-        return Result.ok(disposerService.getCurrentEnterprise(userId));
+    public Result<DisposerEnterprise> getInfo() {
+        return Result.ok(disposerService.getCurrentEnterprise(CurrentUserUtil.getUserId()));
     }
 
     /**
@@ -49,15 +49,14 @@ public class DisposerController {
      * <p>
      * 支持新增和修改两种模式：如果用户尚未关联企业则创建新记录，
      * 否则更新现有记录。修改后审核状态重置为待审核(0)。
-     * 更新成功后清除 Redis 缓存，下次查询时重新加载。
+     * 更新成功后清除 Redis 缓存，下次查询时重新加载。身份取自 JWT。
      *
-     * @param userId 当前登录用户ID
-     * @param dto    企业信息 DTO（包含企业名称、联系信息、处置能力等）
+     * @param dto 企业信息 DTO（包含企业名称、联系信息、处置能力等）
      * @return 操作结果
      */
     @PutMapping("/info")
-    public Result<Void> updateInfo(@RequestParam Long userId, @Valid @RequestBody DisposerEnterpriseDTO dto) {
-        disposerService.updateEnterprise(userId, dto);
+    public Result<Void> updateInfo(@Valid @RequestBody DisposerEnterpriseDTO dto) {
+        disposerService.updateEnterprise(CurrentUserUtil.getUserId(), dto);
         return Result.ok("企业信息更新成功", null);
     }
 

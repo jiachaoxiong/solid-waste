@@ -7,6 +7,8 @@ import com.solidwaste.disposal.dto.DisposalProductDTO;
 import com.solidwaste.disposal.entity.DisposalProduct;
 import com.solidwaste.disposal.mapper.DisposalProductMapper;
 import com.solidwaste.disposal.service.DisposalProductService;
+import com.solidwaste.enterprise.entity.DisposerEnterprise;
+import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,6 +23,24 @@ import java.util.List;
 public class DisposalProductServiceImpl implements DisposalProductService {
 
     private final DisposalProductMapper productMapper;
+    private final DisposerEnterpriseMapper disposerEnterpriseMapper;
+
+    /**
+     * 校验产品归属 —— 只允许操作本企业的产品
+     * <p>
+     * t_disposal_product.disposer_id 存的是<b>企业ID</b>，JWT 中只有 userId，需先转换再比对。
+     *
+     * @param product        产品实体
+     * @param disposerUserId 当前登录用户ID（来自 JWT）
+     * @throws BusinessException 无权操作时抛出 403
+     */
+    private void assertProductOwner(DisposalProduct product, Long disposerUserId) {
+        DisposerEnterprise enterprise = disposerEnterpriseMapper.selectOne(
+                new LambdaQueryWrapper<DisposerEnterprise>().eq(DisposerEnterprise::getUserId, disposerUserId));
+        if (enterprise == null || !enterprise.getId().equals(product.getDisposerId())) {
+            throw new BusinessException(403, "无权操作此产品");
+        }
+    }
 
     /**
      * 查询处置企业的产品列表
@@ -68,11 +88,13 @@ public class DisposalProductServiceImpl implements DisposalProductService {
      */
     @Override
     @Transactional
-    public void update(Long productId, DisposalProductDTO dto) {
+    public void update(Long productId, Long disposerUserId, DisposalProductDTO dto) {
         DisposalProduct product = productMapper.selectById(productId);
         if (product == null) {
             throw new BusinessException("产品不存在");
         }
+        // 归属校验：只能修改本企业的产品
+        assertProductOwner(product, disposerUserId);
         // 忽略不可修改字段
         BeanUtil.copyProperties(dto, product, "id", "disposerId", "createTime");
         productMapper.updateById(product);
@@ -88,11 +110,13 @@ public class DisposalProductServiceImpl implements DisposalProductService {
      */
     @Override
     @Transactional
-    public void delete(Long productId) {
+    public void delete(Long productId, Long disposerUserId) {
         DisposalProduct product = productMapper.selectById(productId);
         if (product == null) {
             throw new BusinessException("产品不存在");
         }
+        // 归属校验：只能删除本企业的产品
+        assertProductOwner(product, disposerUserId);
         product.setStatus(0); // 下架
         productMapper.updateById(product);
     }

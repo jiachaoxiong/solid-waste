@@ -1,6 +1,7 @@
 package com.solidwaste.enterprise.controller;
 
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.enterprise.dto.ProducerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.service.ProducerEnterpriseService;
@@ -31,14 +32,14 @@ public class ProducerController {
     /**
      * 获取当前产生企业信息
      * <p>
-     * 根据用户ID查询关联的产生企业信息。如果企业信息尚未完善则抛出异常。
+     * 身份取自 JWT（{@link CurrentUserUtil}），<b>不再接受客户端传入 userId</b>，
+     * 否则任何已登录用户改个参数即可读取他人企业信息（越权访问）。
      *
-     * @param userId 当前登录用户ID
      * @return 产生企业完整信息
      */
     @GetMapping("/info")
-    public Result<ProducerEnterprise> getInfo(@RequestParam Long userId) {
-        return Result.ok(producerService.getCurrentEnterprise(userId));
+    public Result<ProducerEnterprise> getInfo() {
+        return Result.ok(producerService.getCurrentEnterprise(CurrentUserUtil.getUserId()));
     }
 
     /**
@@ -46,14 +47,14 @@ public class ProducerController {
      * <p>
      * 支持新增和修改两种模式：如果用户尚未关联企业则创建新记录，
      * 否则更新现有记录。修改后审核状态重置为待审核(0)。
+     * 身份取自 JWT，不再接受客户端传入 userId。
      *
-     * @param userId 当前登录用户ID
-     * @param dto    企业信息 DTO（包含企业名称、行业类型、联系信息等）
+     * @param dto 企业信息 DTO（包含企业名称、行业类型、联系信息等）
      * @return 操作结果
      */
     @PutMapping("/info")
-    public Result<Void> updateInfo(@RequestParam Long userId, @Valid @RequestBody ProducerEnterpriseDTO dto) {
-        producerService.updateEnterprise(userId, dto);
+    public Result<Void> updateInfo(@Valid @RequestBody ProducerEnterpriseDTO dto) {
+        producerService.updateEnterprise(CurrentUserUtil.getUserId(), dto);
         return Result.ok("企业信息更新成功", null);
     }
 

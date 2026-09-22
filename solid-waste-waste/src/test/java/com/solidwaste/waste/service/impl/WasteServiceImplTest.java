@@ -60,6 +60,17 @@ class WasteServiceImplTest {
     @InjectMocks
     private WasteServiceImpl wasteService;
 
+    /** 测试用的「当前登录用户ID」（产生企业用户） */
+    private static final Long PRODUCER_USER_ID = 3L;
+
+    /** 构造产生企业实体（仅设置归属校验所需字段） */
+    private static ProducerEnterprise buildProducerEnterprise(Long enterpriseId, Long userId) {
+        ProducerEnterprise enterprise = new ProducerEnterprise();
+        enterprise.setId(enterpriseId);
+        enterprise.setUserId(userId);
+        return enterprise;
+    }
+
     /**
      * 预热 MyBatis-Plus 的实体元信息（TableInfo / lambda 缓存）。
      * <p>
@@ -156,13 +167,16 @@ class WasteServiceImplTest {
 
             when(wasteInfoMapper.selectById(wasteId)).thenReturn(existingWaste);
             when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+            // 归属校验：当前登录用户绑定的企业ID为1，与固废的 producerId 一致
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildProducerEnterprise(1L, PRODUCER_USER_ID));
 
             WastePublishDTO dto = new WastePublishDTO();
             dto.setWasteName("新名称");
             dto.setQuantity(new BigDecimal("100"));
 
             // When
-            wasteService.update(wasteId, dto);
+            wasteService.update(wasteId, PRODUCER_USER_ID, dto);
 
             // Then：验证更新操作被调用
             verify(wasteInfoMapper).updateById(any(WasteInfo.class));
@@ -182,11 +196,36 @@ class WasteServiceImplTest {
             dto.setWasteName("不存在");
 
             // When & Then：应该抛出业务异常
-            assertThatThrownBy(() -> wasteService.update(wasteId, dto))
+            assertThatThrownBy(() -> wasteService.update(wasteId, PRODUCER_USER_ID, dto))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("固废信息不存在");
 
             // 验证未执行更新操作
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+        }
+
+        @Test
+        @DisplayName("越权修改：非本企业的固废应被拒绝（403）")
+        void shouldRejectUpdateWhenNotOwner() {
+            // Given：固废属于企业1，而当前登录用户绑定的是企业2
+            Long wasteId = 1L;
+            WasteInfo othersWaste = new WasteInfo();
+            othersWaste.setId(wasteId);
+            othersWaste.setProducerId(1L);
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(othersWaste);
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildProducerEnterprise(2L, PRODUCER_USER_ID));
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setWasteName("越权改名");
+
+            // When & Then：必须抛出 403 且不得落库
+            assertThatThrownBy(() -> wasteService.update(wasteId, PRODUCER_USER_ID, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("无权操作此固废信息")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
             verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
         }
 
@@ -205,12 +244,15 @@ class WasteServiceImplTest {
 
             when(wasteInfoMapper.selectById(wasteId)).thenReturn(existing);
             when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+            // 归属校验：当前登录用户绑定的企业ID为5，与固废的 producerId 一致
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildProducerEnterprise(5L, PRODUCER_USER_ID));
 
             WastePublishDTO dto = new WastePublishDTO();
             dto.setWasteName("改名后");
 
             // When
-            wasteService.update(wasteId, dto);
+            wasteService.update(wasteId, PRODUCER_USER_ID, dto);
 
             // Then：不可变字段保持原值
             ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
@@ -235,13 +277,16 @@ class WasteServiceImplTest {
             Long wasteId = 1L;
             WasteInfo waste = new WasteInfo();
             waste.setId(wasteId);
+            waste.setProducerId(1L);
             waste.setStatus(1); // 当前为待处置
 
             when(wasteInfoMapper.selectById(wasteId)).thenReturn(waste);
             when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildProducerEnterprise(1L, PRODUCER_USER_ID));
 
             // When
-            wasteService.offline(wasteId);
+            wasteService.offline(wasteId, PRODUCER_USER_ID);
 
             // Then：状态应改为已下架(0)
             ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
@@ -257,10 +302,31 @@ class WasteServiceImplTest {
             when(wasteInfoMapper.selectById(wasteId)).thenReturn(null);
 
             // When & Then
-            assertThatThrownBy(() -> wasteService.offline(wasteId))
+            assertThatThrownBy(() -> wasteService.offline(wasteId, PRODUCER_USER_ID))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("固废信息不存在");
 
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+        }
+
+        @Test
+        @DisplayName("越权下架：非本企业的固废应被拒绝（403）")
+        void shouldRejectOfflineWhenNotOwner() {
+            // Given：固废属于企业1，当前登录用户绑定企业2
+            Long wasteId = 1L;
+            WasteInfo othersWaste = new WasteInfo();
+            othersWaste.setId(wasteId);
+            othersWaste.setProducerId(1L);
+            othersWaste.setStatus(1);
+
+            when(wasteInfoMapper.selectById(wasteId)).thenReturn(othersWaste);
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class)))
+                    .thenReturn(buildProducerEnterprise(2L, PRODUCER_USER_ID));
+
+            // When & Then
+            assertThatThrownBy(() -> wasteService.offline(wasteId, PRODUCER_USER_ID))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("无权操作此固废信息");
             verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
         }
     }

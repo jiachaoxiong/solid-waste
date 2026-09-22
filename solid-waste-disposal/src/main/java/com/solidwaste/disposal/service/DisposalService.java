@@ -65,12 +65,15 @@ public interface DisposalService {
      * 查看订单详情
      * <p>
      * 返回订单完整信息，包含关联的固废名称和双方企业名称。
+     * <p>
+     * 只有该订单的产废方或处置方本人可以查看，防止按订单ID遍历他人交易数据。
      *
-     * @param orderId 订单ID
+     * @param orderId       订单ID
+     * @param currentUserId 当前登录用户ID（归属校验，由 JWT 提供）
      * @return 订单详情VO
-     * @throws BusinessException 如果订单不存在
+     * @throws BusinessException 如果订单不存在或无权查看
      */
-    DisposalOrderVO getOrderDetail(Long orderId);
+    DisposalOrderVO getOrderDetail(Long orderId, Long currentUserId);
 
     /**
      * 更新处置进度

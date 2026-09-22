@@ -2,10 +2,12 @@ package com.solidwaste.disposal.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
 import com.solidwaste.common.enums.OrderStatusEnum;
+import com.solidwaste.common.enums.WasteStatusEnum;
 import com.solidwaste.common.util.OrderNoGenerator;
 import com.solidwaste.disposal.dto.DisposalOrderVO;
 import com.solidwaste.disposal.dto.DisposalPlanDTO;
@@ -170,9 +172,9 @@ public class DisposalServiceImpl implements DisposalService {
     @Override
     @Transactional
     public DisposalOrderVO submitPlan(Long disposerId, DisposalPlanDTO dto) {
-        // 查询固废信息，校验是否可接单
+        // 查询固废信息，校验是否存在且仍可接单
         WasteInfo wasteInfo = wasteInfoMapper.selectById(dto.getWasteId());
-        if (wasteInfo == null || wasteInfo.getStatus() != 1) {
+        if (wasteInfo == null || wasteInfo.getStatus() != WasteStatusEnum.PUBLISHED.getCode()) {
             throw new BusinessException("该固废信息已失效或已被接单");
         }
 
@@ -181,6 +183,18 @@ public class DisposalServiceImpl implements DisposalService {
                 new LambdaQueryWrapper<DisposerEnterprise>().eq(DisposerEnterprise::getUserId, disposerId));
         if (disposer == null) {
             throw new BusinessException("请先完善企业信息");
+        }
+
+        // ★ 原子占用固废：条件更新（仅当仍为「待处置」时才置为「处置中」）
+        //   由数据库对同一行的排他锁保证并发安全：
+        //   两个处置企业并发提交时，只有一个能把 status 从 1 改成 2，另一个影响行数为 0 而失败。
+        //   必须先占用、再创建订单 —— 抢不到的请求不会留下任何订单数据。
+        int claimed = wasteInfoMapper.update(null, new LambdaUpdateWrapper<WasteInfo>()
+                .eq(WasteInfo::getId, dto.getWasteId())
+                .eq(WasteInfo::getStatus, WasteStatusEnum.PUBLISHED.getCode())
+                .set(WasteInfo::getStatus, WasteStatusEnum.PROCESSING.getCode()));
+        if (claimed == 0) {
+            throw new BusinessException("该固废信息已被其他企业接单");
         }
 
         // 创建处置订单
@@ -196,10 +210,6 @@ public class DisposalServiceImpl implements DisposalService {
         order.setAgreedQuantity(dto.getAgreedQuantity());
         order.setStatus(OrderStatusEnum.PENDING.getCode());
         orderMapper.insert(order);
-
-        // 将固废状态改为处置中
-        wasteInfo.setStatus(2);
-        wasteInfoMapper.updateById(wasteInfo);
 
         log.info("处置方案已提交，订单编号: {}", order.getOrderNo());
         return convertToVO(order);
@@ -282,12 +292,39 @@ public class DisposalServiceImpl implements DisposalService {
      * @throws BusinessException 如果订单不存在
      */
     @Override
-    public DisposalOrderVO getOrderDetail(Long orderId) {
+    public DisposalOrderVO getOrderDetail(Long orderId, Long currentUserId) {
         DisposalOrder order = orderMapper.selectById(orderId);
         if (order == null) {
             throw new BusinessException("订单不存在");
         }
+        // 归属校验：只有该订单的产废方或处置方本人可以查看
+        if (!isOrderParticipant(order, currentUserId)) {
+            throw new BusinessException(403, "无权查看此订单");
+        }
         return convertToVO(order);
+    }
+
+    /**
+     * 判断当前登录用户是否为订单参与方（产废方企业或处置方企业）
+     * <p>
+     * 订单表两侧存的都是<b>企业ID</b>，而 JWT 中只有 userId，需要先转换再比对。
+     *
+     * @param order         订单实体
+     * @param currentUserId 当前登录用户ID
+     * @return true-是该订单的参与方
+     */
+    private boolean isOrderParticipant(DisposalOrder order, Long currentUserId) {
+        if (currentUserId == null) {
+            return false;
+        }
+        ProducerEnterprise producer = producerMapper.selectOne(
+                new LambdaQueryWrapper<ProducerEnterprise>().eq(ProducerEnterprise::getUserId, currentUserId));
+        if (producer != null && producer.getId().equals(order.getProducerId())) {
+            return true;
+        }
+        DisposerEnterprise disposer = disposerMapper.selectOne(
+                new LambdaQueryWrapper<DisposerEnterprise>().eq(DisposerEnterprise::getUserId, currentUserId));
+        return disposer != null && disposer.getId().equals(order.getDisposerId());
     }
 
     /**
@@ -399,6 +436,12 @@ public class DisposalServiceImpl implements DisposalService {
         DisposalOrder order = orderMapper.selectById(orderId);
         if (order == null) {
             throw new BusinessException("订单不存在");
+        }
+        // 归属校验：只有订单所属的处置企业可以取消（原实现未做任何校验，任何登录用户都能取消他人订单）
+        DisposerEnterprise disposer = disposerMapper.selectOne(
+                new LambdaQueryWrapper<DisposerEnterprise>().eq(DisposerEnterprise::getUserId, userId));
+        if (disposer == null || !disposer.getId().equals(order.getDisposerId())) {
+            throw new BusinessException(403, "无权操作此订单");
         }
         // 只有待确认状态的订单可以取消
         if (order.getStatus() != OrderStatusEnum.PENDING.getCode()) {

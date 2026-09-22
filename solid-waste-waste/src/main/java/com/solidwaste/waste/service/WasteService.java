@@ -33,23 +33,25 @@ public interface WasteService {
     /**
      * 产生企业修改固废信息
      * <p>
-     * 仅允许修改尚未被处置企业接单的固废。
+     * 仅允许修改<b>本企业发布</b>且尚未被处置企业接单的固废。
      *
-     * @param wasteId 固废信息ID
-     * @param dto     修改后的固废信息
-     * @throws BusinessException 如果固废信息不存在
+     * @param wasteId        固废信息ID
+     * @param producerUserId 当前登录用户ID（归属校验，由 JWT 提供）
+     * @param dto            修改后的固废信息
+     * @throws BusinessException 如果固废信息不存在或无权操作
      */
-    void update(Long wasteId, WastePublishDTO dto);
+    void update(Long wasteId, Long producerUserId, WastePublishDTO dto);
 
     /**
      * 产生企业下架固废信息
      * <p>
-     * 将固废状态设为「已下架」，下架后不在公开市场展示。
+     * 将固废状态设为「已下架」，下架后不在公开市场展示。仅允许下架本企业的固废。
      *
-     * @param wasteId 固废信息ID
-     * @throws BusinessException 如果固废信息不存在
+     * @param wasteId        固废信息ID
+     * @param producerUserId 当前登录用户ID（归属校验，由 JWT 提供）
+     * @throws BusinessException 如果固废信息不存在或无权操作
      */
-    void offline(Long wasteId);
+    void offline(Long wasteId, Long producerUserId);
 
     /**
      * 分页查询固废列表（多维筛选）

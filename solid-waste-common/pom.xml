@@ -28,6 +28,12 @@
             <groupId>cn.hutool</groupId>
             <artifactId>hutool-all</artifactId>
         </dependency>
+        <!-- Spring Security Core：CurrentUserUtil 需要读取 SecurityContextHolder
+             （仅核心包，不引入 web 自动配置；运行时由 solid-waste-auth 提供完整安全栈） -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-core</artifactId>
+        </dependency>
         <!-- 测试框架：JUnit5 + Mockito + Spring Boot Test -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

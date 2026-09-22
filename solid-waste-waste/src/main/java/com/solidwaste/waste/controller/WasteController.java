@@ -3,6 +3,8 @@ package com.solidwaste.waste.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.PageResult;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.CurrentUserUtil;
+import com.solidwaste.enterprise.service.ProducerEnterpriseService;
 import com.solidwaste.waste.dto.WasteDetailVO;
 import com.solidwaste.waste.dto.WastePublishDTO;
 import com.solidwaste.waste.dto.WasteQueryDTO;
@@ -37,21 +39,38 @@ public class WasteController {
     private final WasteService wasteService;
     private final WasteCategoryMapper wasteCategoryMapper;
 
+    /**
+     * 产生企业服务 —— 用于把 JWT 中的 userId 解析为产生企业ID
+     */
+    private final ProducerEnterpriseService producerEnterpriseService;
+
+    /**
+     * 解析当前登录用户绑定的产生企业ID
+     * <p>
+     * waste_info.producer_id 存的是<b>企业ID</b>，而 JWT 中只有 userId，必须转换；
+     * 转换基于服务端解析出的身份，客户端无法伪造。
+     *
+     * @return 当前登录用户对应的产生企业ID
+     */
+    private Long currentProducerEnterpriseId() {
+        return producerEnterpriseService.getCurrentEnterprise(CurrentUserUtil.getUserId()).getId();
+    }
+
     // ===== 产生企业端 =====
 
     /**
      * 产生企业发布固废信息
      * <p>
      * 将固废信息发布到平台市场，供处置企业浏览和接单。
-     * 发布后固废状态自动设为「待处置」。
+     * 发布后固废状态自动设为「待处置」。发布者身份取自 JWT，
+     * <b>不接受客户端传入 producerId</b>，否则可冒用他人企业名义发布固废。
      *
-     * @param producerId 产生企业ID（当前登录用户绑定的企业ID）
-     * @param dto        固废发布请求体，包含分类、名称、数量、存放地址等
+     * @param dto 固废发布请求体，包含分类、名称、数量、存放地址等
      * @return 操作结果
      */
     @PostMapping("/producer/waste/publish")
-    public Result<Void> publish(@RequestParam Long producerId, @Valid @RequestBody WastePublishDTO dto) {
-        wasteService.publish(producerId, dto);
+    public Result<Void> publish(@Valid @RequestBody WastePublishDTO dto) {
+        wasteService.publish(currentProducerEnterpriseId(), dto);
         return Result.ok("固废信息发布成功", null);
     }
 
@@ -66,7 +85,7 @@ public class WasteController {
      */
     @PutMapping("/producer/waste/{wasteId}")
     public Result<Void> update(@PathVariable Long wasteId, @Valid @RequestBody WastePublishDTO dto) {
-        wasteService.update(wasteId, dto);
+        wasteService.update(wasteId, CurrentUserUtil.getUserId(), dto);
         return Result.ok("固废信息修改成功", null);
     }
 
@@ -80,26 +99,25 @@ public class WasteController {
      */
     @DeleteMapping("/producer/waste/{wasteId}")
     public Result<Void> offline(@PathVariable Long wasteId) {
-        wasteService.offline(wasteId);
+        wasteService.offline(wasteId, CurrentUserUtil.getUserId());
         return Result.ok("固废信息已下架", null);
     }
 
     /**
      * 产生企业查询自己发布的固废列表
      * <p>
-     * 支持分页查询，排除已下架的固废。
+     * 支持分页查询，排除已下架的固废。查询范围限定为 JWT 身份对应的企业，
+     * <b>不接受客户端传入 producerId</b>（否则可枚举他人固废）。
      *
-     * @param producerId 产生企业ID
-     * @param page       当前页码，默认第1页
-     * @param size       每页大小，默认10条
+     * @param page 当前页码，默认第1页
+     * @param size 每页大小，默认10条
      * @return 分页结果，包含固废信息列表
      */
     @GetMapping("/producer/waste/list")
     public Result<PageResult<WasteInfo>> listByProducer(
-            @RequestParam Long producerId,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
-        return Result.ok(wasteService.queryByProducer(producerId, page, size));
+        return Result.ok(wasteService.queryByProducer(currentProducerEnterpriseId(), page, size));
     }
 
     // ===== 公开接口 =====

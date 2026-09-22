@@ -1,6 +1,9 @@
 package com.solidwaste.disposal.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
@@ -19,6 +22,8 @@ import com.solidwaste.waste.entity.WasteCategory;
 import com.solidwaste.waste.entity.WasteInfo;
 import com.solidwaste.waste.mapper.WasteCategoryMapper;
 import com.solidwaste.waste.mapper.WasteInfoMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -34,6 +39,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 /**
@@ -65,6 +71,21 @@ class DisposalServiceImplTest {
 
     @InjectMocks
     private DisposalServiceImpl disposalService;
+
+    /**
+     * 预热 MyBatis-Plus 实体元信息（TableInfo / lambda 缓存）
+     * <p>
+     * submitPlan 使用 {@code LambdaUpdateWrapper} 做条件更新以实现并发安全抢单，
+     * 该 Wrapper 在构建（set/eq 引用实体方法）时要求实体已注册 TableInfo，
+     * 否则抛 {@code MybatisPlusException: can not find lambda cache for this entity}。
+     * 纯 Mockito 单测不经过 MyBatis 启动流程，故在此手动初始化。
+     */
+    @BeforeAll
+    static void initMybatisPlusTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, WasteInfo.class);
+        TableInfoHelper.initTableInfo(assistant, DisposalOrder.class);
+    }
 
     // ==================== 浏览固废市场测试 ====================
 
@@ -152,7 +173,8 @@ class DisposalServiceImplTest {
             waste.setStatus(1); // 待处置
 
             when(wasteInfoMapper.selectById(1L)).thenReturn(waste);
-            when(wasteInfoMapper.updateById(any(WasteInfo.class))).thenReturn(1);
+            // ★ 原子占用固废：条件更新影响 1 行表示抢单成功
+            when(wasteInfoMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
             // 处置企业存在
             DisposerEnterprise disposer = new DisposerEnterprise();
@@ -194,11 +216,42 @@ class DisposalServiceImplTest {
             assertThat(order.getOrderNo()).startsWith("SW");
             assertThat(order.getQuotedPrice()).isEqualTo(new BigDecimal("5000"));
 
-            // 验证固废状态更新为处置中
-            verify(wasteInfoMapper).updateById(any(WasteInfo.class));
+            // 验证通过「条件更新」原子占用固废（而不是先查后改，避免并发重复接单）
+            verify(wasteInfoMapper).update(isNull(), any(LambdaUpdateWrapper.class));
 
             // 验证返回VO
             assertThat(result).isNotNull();
+        }
+
+        @Test
+        @DisplayName("并发接单：条件更新影响 0 行时应拒绝，且不得创建订单")
+        void shouldRejectWhenWasteAlreadyClaimedByOthers() {
+            // Given：固废可接，但另一个事务已抢先把它占用（条件更新 0 行）
+            Long disposerUserId = 100L;
+            WasteInfo waste = new WasteInfo();
+            waste.setId(1L);
+            waste.setProducerId(5L);
+            waste.setStatus(1);
+
+            when(wasteInfoMapper.selectById(1L)).thenReturn(waste);
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(disposerUserId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+            when(wasteInfoMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+            DisposalPlanDTO dto = new DisposalPlanDTO();
+            dto.setWasteId(1L);
+            dto.setDisposalMethod("资源化利用");
+            dto.setPlanContent("方案");
+            dto.setQuotedPrice(new BigDecimal("5000"));
+            dto.setAgreedQuantity(new BigDecimal("100"));
+
+            // When & Then：必须失败，且绝不能落订单
+            assertThatThrownBy(() -> disposalService.submitPlan(disposerUserId, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("该固废信息已被其他企业接单");
+            verify(orderMapper, never()).insert(any(DisposalOrder.class));
         }
 
         @Test
@@ -291,8 +344,14 @@ class DisposalServiceImplTest {
             disposer.setEnterpriseName("天津环保科技");
             when(disposerMapper.selectById(50L)).thenReturn(disposer);
 
+            // 归属校验：当前登录用户(3L)绑定企业5，正是该订单的产废方
+            ProducerEnterprise me = new ProducerEnterprise();
+            me.setId(5L);
+            me.setUserId(3L);
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(me);
+
             // When
-            DisposalOrderVO result = disposalService.getOrderDetail(orderId);
+            DisposalOrderVO result = disposalService.getOrderDetail(orderId, 3L);
 
             // Then
             assertThat(result).isNotNull();
@@ -311,9 +370,35 @@ class DisposalServiceImplTest {
             when(orderMapper.selectById(orderId)).thenReturn(null);
 
             // When & Then
-            assertThatThrownBy(() -> disposalService.getOrderDetail(orderId))
+            assertThatThrownBy(() -> disposalService.getOrderDetail(orderId, 3L))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("订单不存在");
+        }
+
+        @Test
+        @DisplayName("越权查看：非订单参与方应被拒绝（403）")
+        void shouldRejectDetailWhenNotParticipant() {
+            // Given：订单的产废方为企业5、处置方为企业50，而当前登录用户绑定企业99
+            Long orderId = 1L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(5L);
+            order.setDisposerId(50L);
+            order.setStatus(OrderStatusEnum.PENDING.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            ProducerEnterprise otherProducer = new ProducerEnterprise();
+            otherProducer.setId(99L);
+            otherProducer.setUserId(3L);
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(otherProducer);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            // When & Then
+            assertThatThrownBy(() -> disposalService.getOrderDetail(orderId, 3L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("无权查看此订单")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
         }
     }
 
@@ -444,10 +529,16 @@ class DisposalServiceImplTest {
             DisposalOrder order = new DisposalOrder();
             order.setId(orderId);
             order.setWasteId(10L);
+            order.setDisposerId(50L);
             order.setStatus(OrderStatusEnum.PENDING.getCode());
 
             when(orderMapper.selectById(orderId)).thenReturn(order);
             when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+            // 归属校验：当前登录用户(100L)绑定处置企业50
+            DisposerEnterprise me = new DisposerEnterprise();
+            me.setId(50L);
+            me.setUserId(userId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(me);
 
             WasteInfo waste = new WasteInfo();
             waste.setId(10L);
@@ -476,14 +567,45 @@ class DisposalServiceImplTest {
             Long orderId = 1L;
             DisposalOrder order = new DisposalOrder();
             order.setId(orderId);
+            order.setDisposerId(50L);
             order.setStatus(OrderStatusEnum.COMPLETED.getCode()); // 已完成
 
             when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise me = new DisposerEnterprise();
+            me.setId(50L);
+            me.setUserId(100L);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(me);
 
             // When & Then
             assertThatThrownBy(() -> disposalService.cancelOrder(orderId, 100L))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("订单当前状态不可取消");
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        @Test
+        @DisplayName("越权取消：非本企业的订单应被拒绝（403）")
+        void shouldRejectCancelWhenNotOwner() {
+            // Given：订单属于处置企业50，当前登录用户绑定企业99
+            Long orderId = 1L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setDisposerId(50L);
+            order.setStatus(OrderStatusEnum.PENDING.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise other = new DisposerEnterprise();
+            other.setId(99L);
+            other.setUserId(100L);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(other);
+
+            // When & Then
+            assertThatThrownBy(() -> disposalService.cancelOrder(orderId, 100L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("无权操作此订单")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
 
             verify(orderMapper, never()).updateById(any(DisposalOrder.class));
         }

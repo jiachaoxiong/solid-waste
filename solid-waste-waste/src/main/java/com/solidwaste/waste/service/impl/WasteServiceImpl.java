@@ -37,6 +37,24 @@ public class WasteServiceImpl implements WasteService {
     private final ProducerEnterpriseMapper producerEnterpriseMapper;
 
     /**
+     * 校验固废归属 —— 只允许操作本企业发布的固废
+     * <p>
+     * waste_info.producer_id 存的是<b>企业ID</b>，而 JWT 中只有 userId，需先转换再比对；
+     * 这是修复「按路径 id 越权修改/下架他人固废」的关键校验。
+     *
+     * @param wasteInfo      固废实体
+     * @param producerUserId 当前登录用户ID（来自 JWT）
+     * @throws BusinessException 无权操作时抛出 403
+     */
+    private void assertWasteOwner(WasteInfo wasteInfo, Long producerUserId) {
+        ProducerEnterprise enterprise = producerEnterpriseMapper.selectOne(
+                new LambdaQueryWrapper<ProducerEnterprise>().eq(ProducerEnterprise::getUserId, producerUserId));
+        if (enterprise == null || !enterprise.getId().equals(wasteInfo.getProducerId())) {
+            throw new BusinessException(403, "无权操作此固废信息");
+        }
+    }
+
+    /**
      * 发布固废信息
      * <p>
      * 将DTO属性复制到实体，设置生产者ID、初始状态为「待处置」（status=1），
@@ -68,11 +86,13 @@ public class WasteServiceImpl implements WasteService {
      */
     @Override
     @Transactional
-    public void update(Long wasteId, WastePublishDTO dto) {
+    public void update(Long wasteId, Long producerUserId, WastePublishDTO dto) {
         WasteInfo wasteInfo = wasteInfoMapper.selectById(wasteId);
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
         }
+        // 归属校验：只能修改本企业发布的固废
+        assertWasteOwner(wasteInfo, producerUserId);
         // 忽略不可修改字段：id、producerId、createTime、status、publishTime
         BeanUtil.copyProperties(dto, wasteInfo, "id", "producerId", "createTime", "status", "publishTime");
         wasteInfoMapper.updateById(wasteInfo);
@@ -88,11 +108,13 @@ public class WasteServiceImpl implements WasteService {
      */
     @Override
     @Transactional
-    public void offline(Long wasteId) {
+    public void offline(Long wasteId, Long producerUserId) {
         WasteInfo wasteInfo = wasteInfoMapper.selectById(wasteId);
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
         }
+        // 归属校验：只能下架本企业发布的固废
+        assertWasteOwner(wasteInfo, producerUserId);
         wasteInfo.setStatus(0); // 已下架
         wasteInfoMapper.updateById(wasteInfo);
     }

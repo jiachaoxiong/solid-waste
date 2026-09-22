@@ -2,6 +2,7 @@ package com.solidwaste.disposal.controller;
 
 import com.solidwaste.common.PageResult;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.disposal.dto.DisposalOrderVO;
 import com.solidwaste.disposal.dto.DisposalPlanDTO;
 import com.solidwaste.disposal.dto.MarketQueryDTO;
@@ -51,14 +52,14 @@ public class DisposalController {
      * <p>
      * 处置企业针对某个固废信息提交处置方案，生成处置订单。
      * 提交后固废状态自动从「待处置」变为「处置中」。
+     * 身份取自 JWT（{@link CurrentUserUtil}），<b>不再接受客户端传入 disposerId</b>。
      *
-     * @param disposerId 处置企业用户ID（会自动转换为企业ID）
-     * @param dto        处置方案，包含处置方式、方案内容、报价、约定处置量
+     * @param dto 处置方案，包含处置方式、方案内容、报价、约定处置量
      * @return 生成的处置订单VO
      */
     @PostMapping("/plan/submit")
-    public Result<DisposalOrderVO> submitPlan(@RequestParam Long disposerId, @Valid @RequestBody DisposalPlanDTO dto) {
-        DisposalOrderVO order = disposalService.submitPlan(disposerId, dto);
+    public Result<DisposalOrderVO> submitPlan(@Valid @RequestBody DisposalPlanDTO dto) {
+        DisposalOrderVO order = disposalService.submitPlan(CurrentUserUtil.getUserId(), dto);
         return Result.ok("处置方案提交成功", order);
     }
 
@@ -67,32 +68,31 @@ public class DisposalController {
      * <p>
      * 支持按订单状态筛选，按创建时间倒序排列。
      *
-     * @param disposerId 处置企业用户ID
-     * @param status     订单状态筛选条件（可选），null表示全部
-     * @param page       当前页码，默认第1页
-     * @param size       每页大小，默认10条
+     * @param status 订单状态筛选条件（可选），null表示全部
+     * @param page   当前页码，默认第1页
+     * @param size   每页大小，默认10条
      * @return 分页结果，订单VO包含固废名称、产生企业名称
      */
     @GetMapping("/order/list")
     public Result<PageResult<DisposalOrderVO>> orderList(
-            @RequestParam Long disposerId,
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
-        return Result.ok(disposalService.queryOrders(disposerId, status, page, size));
+        return Result.ok(disposalService.queryOrders(CurrentUserUtil.getUserId(), status, page, size));
     }
 
     /**
      * 查看订单详情
      * <p>
      * 包含订单基本信息及关联的固废名称、企业名称等。
+     * 仅订单的产废方或处置方本人可查看（服务层校验归属）。
      *
      * @param orderId 订单ID（路径参数）
      * @return 订单详情VO
      */
     @GetMapping("/order/{orderId}")
     public Result<DisposalOrderVO> orderDetail(@PathVariable Long orderId) {
-        return Result.ok(disposalService.getOrderDetail(orderId));
+        return Result.ok(disposalService.getOrderDetail(orderId, CurrentUserUtil.getUserId()));
     }
 
     /**
@@ -103,15 +103,13 @@ public class DisposalController {
      *
      * @param orderId 订单ID（路径参数）
      * @param status  新状态码
-     * @param userId  操作人用户ID（用于权限验证）
      * @return 操作结果
      */
     @PutMapping("/order/{orderId}/progress")
     public Result<Void> updateProgress(
             @PathVariable Long orderId,
-            @RequestParam Integer status,
-            @RequestParam Long userId) {
-        disposalService.updateProgress(orderId, status, userId);
+            @RequestParam Integer status) {
+        disposalService.updateProgress(orderId, status, CurrentUserUtil.getUserId());
         return Result.ok("处置进度更新成功", null);
     }
 
@@ -119,14 +117,14 @@ public class DisposalController {
      * 取消订单
      * <p>
      * 仅「待确认」状态的订单可取消。取消后固废状态恢复为「待处置」。
+     * 操作人身份取自 JWT，服务层校验订单归属。
      *
      * @param orderId 订单ID（路径参数）
-     * @param userId  操作人用户ID（用于权限验证）
      * @return 操作结果
      */
     @PutMapping("/order/{orderId}/cancel")
-    public Result<Void> cancelOrder(@PathVariable Long orderId, @RequestParam Long userId) {
-        disposalService.cancelOrder(orderId, userId);
+    public Result<Void> cancelOrder(@PathVariable Long orderId) {
+        disposalService.cancelOrder(orderId, CurrentUserUtil.getUserId());
         return Result.ok("订单已取消", null);
     }
 }
