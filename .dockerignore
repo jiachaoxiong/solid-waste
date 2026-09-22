@@ -1,0 +1,30 @@
+# 构建产物
+target/
+**/target/
+
+# 前端依赖与产物（本镜像只承载后端 jar；前端如需部署请单独构建）
+solid-waste-web/node_modules/
+solid-waste-web/dist/
+
+# 版本控制与 IDE
+.git/
+.gitignore
+.gitattributes
+.idea/
+*.iml
+.vscode/
+
+# 日志与文档
+logs/
+docs/
+*.md
+
+# 环境变量文件绝不打进镜像（.env.example 是模板，可以保留）
+.env
+.env.*
+!.env.example
+
+# 其他
+docker-compose.yml
+Dockerfile
+.dockerignore

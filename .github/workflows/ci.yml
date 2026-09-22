@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  build:
+    name: 构建与测试（JDK 21）
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      # 说明：全部单元测试均为自包含测试（不加载 Spring 上下文、不依赖 MySQL / Redis），
+      # 因此 CI 中无需启动任何外部服务即可完整跑通。
+      - name: 构建并运行测试
+        run: mvn -B -ntp clean verify
+
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '**/target/surefire-reports/'
+          if-no-files-found: ignore
+
+      # repackage 后应产出可执行 fat jar；缺失说明打包配置被破坏，直接失败
+      - name: 校验可执行 jar 已产出
+        run: |
+          test -f solid-waste-server/target/solid-waste-server-1.0.0.jar
+          unzip -p solid-waste-server/target/solid-waste-server-1.0.0.jar META-INF/MANIFEST.MF | grep -q 'Main-Class'
+          echo "可执行 jar 校验通过"
+
+      - name: 上传可执行 jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: solid-waste-server-jar
+          path: solid-waste-server/target/solid-waste-server-1.0.0.jar
+          if-no-files-found: error

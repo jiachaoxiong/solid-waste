@@ -1,0 +1,24 @@
+# 统一行尾策略：仓库内一律 LF，避免跨平台协作时反复出现 LF/CRLF 告警
+* text=auto eol=lf
+
+# Windows 批处理脚本必须保持 CRLF，否则 cmd.exe 可能解析失败
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制文件不做任何行尾转换
+*.jar    binary
+*.war    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.svg    text
+*.woff   binary
+*.woff2  binary
+*.ttf    binary
+*.eot    binary
+*.pdf    binary
+*.xlsx   binary
+*.zip    binary
+*.gz     binary
