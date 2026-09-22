@@ -34,6 +34,11 @@
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-core</artifactId>
         </dependency>
+        <!-- Spring Data Redis：RedisRateLimiter 提供通用限流能力（登录限流、匿名 AI 限流等） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
         <!-- 测试框架：JUnit5 + Mockito + Spring Boot Test -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

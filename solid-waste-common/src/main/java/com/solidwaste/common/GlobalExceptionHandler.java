@@ -155,6 +155,19 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 处理限流异常 —— 触发频率限制时返回 429
+     *
+     * @param e 限流异常
+     * @return 429 响应
+     */
+    @ExceptionHandler(RateLimitExceededException.class)
+    @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
+    public Result<Void> handleRateLimitExceeded(RateLimitExceededException e) {
+        log.warn("触发限流: {}", e.getMessage());
+        return Result.fail(429, e.getMessage());
+    }
+
+    /**
      * 处理所有未预期的系统异常 —— 兜底处理器
      * 记录完整错误日志，向前端返回通用的错误提示，不暴露内部错误细节
      *

@@ -8,6 +8,8 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.common.GlobalExceptionHandler;
+import com.solidwaste.common.util.RedisRateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -24,6 +26,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.*;
@@ -62,6 +65,10 @@ class AiControllerTest {
     @Mock
     private KnowledgeService knowledgeService;
 
+    /** 限流器 Mock —— 默认放行，限流用例单独覆盖 */
+    @Mock
+    private RedisRateLimiter rateLimiter;
+
     /** 被测试的 AiController —— 注入 Mock 服务 */
     @InjectMocks
     private AiController aiController;
@@ -71,10 +78,18 @@ class AiControllerTest {
      * <p>
      * 使用 standaloneSetup 独立模式，仅加载 AiController 及其 Mock 依赖，
      * 不加载完整的 Spring 上下文。
+     * <p>
+     * 需显式注册 GlobalExceptionHandler，否则用例抛出的异常不会被转换为对应状态码，
+     * 无法验证 429 这类依赖异常映射的语义。
      */
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(aiController).build();
+        mockMvc = MockMvcBuilders.standaloneSetup(aiController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+        // 默认放行；限流相关用例会单独覆盖该 stub
+        lenient().when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class)))
+                .thenReturn(19L);
     }
 
     @Nested
@@ -141,6 +156,30 @@ class AiControllerTest {
 
             // 必须以 Token 中的 1L 调用，而不是参数里的 999
             verify(chatService).chat(eq(1L), any(ChatRequestDTO.class));
+        }
+
+        /**
+         * 测试：超过匿名限流阈值时返回 429
+         * 验证公开的 AI 接口不会被匿名脚本无限调用（防止付费 API 额度被刷）
+         */
+        @Test
+        @DisplayName("智能客服对话 - 超过限流阈值返回 429")
+        void shouldReturn429WhenRateLimited() throws Exception {
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("刷额度");
+            requestDTO.setSessionId("s-ratelimit");
+
+            // 模拟限流器判定超限（返回 -1）
+            when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class))).thenReturn(-1L);
+
+            mockMvc.perform(post("/api/public/ai/chat")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(requestDTO)))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(jsonPath("$.code").value(429));
+
+            // 被限流时绝不能再调用下游 LLM 服务
+            verify(chatService, never()).chat(anyLong(), any(ChatRequestDTO.class));
         }
 
         /**
