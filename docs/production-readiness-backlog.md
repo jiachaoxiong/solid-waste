@@ -3,6 +3,7 @@
 > 基线：`ff28eb0`（2026-09-22）
 > 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
 > 状态标记：⬜ 待办 ／ ✅ 已修复
+> 最近更新：2026-09-22 —— 本轮收口 P1-5、P1-6、P1-9、P1-11、P1-12、P1-13，P1 待办剩 7 条
 
 ---
 
@@ -45,18 +46,35 @@
 - **影响**：数据量上来后是全表扫描 + 内存排序，OOM / 慢查询风险。
 - **建议**：下沉为 SQL 分页（两表 `UNION ALL` 或分查合并）。
 
-### P1-5 ⬜ 分页参数无上限
+### P1-5 ✅ 分页参数无上限 —— 已修复
 
-- **证据**：各 Controller 的 `page` / `size` 未见范围校验。
+- **证据（修复前）**：各分页 Controller 的 `page` / `size` 无任何范围校验。
 - **影响**：`size=100000` 可直接拖垮 DB 与应用内存。
-- **建议**：统一限制 `size ≤ 100`（拦截器或 `PageResult` 构造处兜底）。
+- **修复**：新增 `PageUtils`（`normalizePage` / `normalizeSize`，上限 `MAX_SIZE = 100`），在全部
+  **6 个分页入口**收口：`ProducerOrderController.orderList`、`DisposalController.browseMarket` 与 `orderList`、
+  `WasteController.listByProducer` 与 `publicList`、`AdminEnterpriseController.list`。
+  采用「截断」而非「报错」，避免前端传较大 size 时把请求打成 400。
+- **为什么不在 `PageResult` 里做**：它只是结果封装，执行到那里时 LIMIT 早已下发数据库，为时已晚；
+  必须在查询前拦截，所以放在入口处归一化。
+- **验证（实测）**：`size=100000` → 返回 `size=100`；`size=-5` → 回落默认 `10`；`PageUtilsTest` 8 个用例覆盖边界。
 
-### P1-6 ⬜ 可观测性缺失
+### P1-6 ✅ 可观测性缺失 —— 已修复
 
-- **证据**：pom 中无 `spring-boot-starter-actuator` / `micrometer`（grep 0 命中）；
-  `application.yml:72` 为 `log-impl: org.apache.ibatis.logging.stdout.StdOutImpl`。
-- **影响**：无健康检查/指标端点，无法接 K8s 探针或监控告警；`StdOutImpl` 会把每条 SQL 打到控制台，生产环境严重拖慢并淹没日志。
-- **建议**：引入 actuator + `logback-spring.xml`（滚动、分环境级别）；生产关闭 `StdOutImpl`。
+- **证据（修复前）**：pom 中无 `spring-boot-starter-actuator` / `micrometer`（grep 0 命中）；
+  `application.yml` 为 `log-impl: org.apache.ibatis.logging.stdout.StdOutImpl`，且无任何 logback 配置。
+- **影响**：无健康检查端点，无法接容器探针或监控告警；`StdOutImpl` 把每条 SQL 直接打到控制台，生产环境拖慢并淹没日志。
+- **修复**：
+  1. 引入 `spring-boot-starter-actuator`，仅暴露 `health` / `info`（其余端点不对外，避免配置泄露），
+     开启 `probes` 以支持 liveness / readiness 探针；
+  2. 新增 `logback-spring.xml`：控制台 + 全量文件 + 错误单独落盘（按天与大小滚动，保留 30 天，总量上限 1GB）；
+     非 prod 环境 `com.solidwaste` 为 DEBUG（可见 SQL），prod 降为 INFO；
+  3. SQL 日志改为 `log-impl: ${MYBATIS_LOG_IMPL:...Slf4jImpl}`，交给 logback 统一管级别，生产可关闭。
+- **踩坑记录（重要）**：首次只改了 `SecurityConfig` 的 `permitAll`，`/actuator/health` 仍返回 **401**。
+  根因是 `JwtAuthenticationFilter.shouldNotFilter()` 维护了**另一份白名单**，过滤器抢在授权判断之前直接返回 401。
+  现已抽出 `SecurityWhitelist.PUBLIC_PATHS` 作为唯一事实来源，两处共同引用。
+- **验证（实测）**：`/actuator/health` → 200 `{"status":"UP","groups":["liveness","readiness"]}`；
+  `/actuator/health/liveness` → 200；`/actuator/info` → 200；未暴露的 `/actuator/env` → 401；
+  公开接口与 `/doc.html` 仍可匿名访问，受保护接口仍 401；日志成功落盘至 `logs/`。
 
 ### P1-7 ⬜ 配置未分环境，且存在敏感默认值
 
@@ -93,24 +111,30 @@
 - **影响**：构建强依赖本机环境（本项目已因 JDK 版本不一致踩过坑）；无自动化门禁；跨平台协作时行尾会漂移（当前 git 持续告警 LF→CRLF）。
 - **建议**：补 Maven Wrapper、Dockerfile、CI（构建 + 测试）、`.gitattributes`；数据库变更可引入 Flyway 版本化。
 
-### P1-11 ⬜ 异常分类不精细
+### P1-11 ✅ 异常分类不精细 —— 已修复
 
-- **证据**：`GlobalExceptionHandler.java` 只覆盖 `BusinessException`、`BindException`、`Exception` 三类。
+- **证据（修复前）**：`GlobalExceptionHandler` 只覆盖 `BusinessException`、`BindException`、`Exception` 三类。
 - **影响**：响应格式**是**统一的（有兜底），但语义错误被归为 500 —— 例如 `MethodArgumentTypeMismatchException`
-  （`/api/waste/abc` 传非数字 ID）会返回「服务器内部错误，请联系管理员」而不是 400，既误导排查又污染错误率指标。
-- **建议**：补 `MethodArgumentTypeMismatchException`、`HttpMessageNotReadableException`、
-  `HttpRequestMethodNotSupportedException` 等映射为 4xx。
+  （路径变量传非数字 ID）会返回「服务器内部错误，请联系管理员」而不是 400，既误导排查又污染错误率指标。
+- **修复**：补充 5 个 4xx 处理器 —— `MethodArgumentTypeMismatchException`、`HttpMessageNotReadableException`、
+  `MissingServletRequestParameterException`（400）、`HttpRequestMethodNotSupportedException`（405）、
+  `NoResourceFoundException`（404），并补齐单元测试。
+- **验证（实测）**：`GET /api/public/waste/abc` → **400** `参数「wasteId」的取值不合法`；
+  `GET /api/public/no-such-endpoint` → **404** `请求的接口或资源不存在`。
+- **遗留（未纳入本轮）**：DTO 字段绑定失败走的仍是 `BindException` 分支，400 正确，但消息直接透出 Spring 原始
+  转换错误（含 Java 类型名），如 `...to required type 'java.lang.Integer' for property 'size'...`。
+  建议后续统一转为友好文案。
 
-### P1-12 ⬜ Spring Security 默认内存用户未排除
+### P1-12 ✅ Spring Security 默认内存用户未排除 —— 已修复
 
-- **证据**：以打包产物启动时日志出现
+- **证据（修复前）**：以打包产物启动时日志出现
   `Using generated security password: 788a7200-...` 及
   `Global AuthenticationManager configured with UserDetailsService bean with name inMemoryUserDetailsManager`。
-- **影响**：`UserDetailsServiceAutoConfiguration` 仍在生效，容器里注册了一个用户名 `user` 的账号，
+- **影响**：`UserDetailsServiceAutoConfiguration` 仍在生效，容器里被注册一个用户名 `user` 的账号，
   且随机密码会打印到日志。本项目鉴权走自定义 JWT 过滤器，但只要某处启用了表单/Basic 认证，
   就等于凭空多出一个可用入口。
-- **建议**：`@SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)`，
-  或显式提供自己的 `UserDetailsService` / `AuthenticationManager`。
+- **修复**：`@SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)`。
+- **验证（实测）**：重新启动后日志中上述两条记录均**消失**。
 
 ### P1-13 ✅ 向量库连接硬编码，导致 yml 配置整段失效 —— 已修复
 
@@ -144,5 +168,7 @@
 | 缓存无 TTL | ❌ **错误**。`RouteServiceImpl.java:116-117` 写入时显式设置了 24 小时 TTL（`ROUTE_CACHE_TTL_HOURS, TimeUnit.HOURS`）。 |
 | 未处理异常返回非统一格式 | ⚠️ **不准确**。`GlobalExceptionHandler` 有 `@ExceptionHandler(Exception.class)` 兜底并返回统一 `Result`；真正的问题是异常**分类**不精细，已改写为 P1-11。 |
 | jar 不可执行 | ✅ **成立**。经 `MANIFEST` / `BOOT-INF` / `java -jar` 三重实测确认，根因与修复见 P1-9。 |
+| 「配了 `permitAll` 就等于免认证」 | ❌ **错误**。`JwtAuthenticationFilter` 维护了独立白名单，会抢在授权判断前直接返回 401；两处必须一致（见 P1-6）。 |
+| 「加了 processor / 注解就等于生效」 | ⚠️ 与 jar 那条同源：声明与生效之间隔着绑定规则，必须实测。 |
 
 > 教训：`spring-boot-maven-plugin`「已声明」≠「已生效」；涉及构建产物必须实际执行 `mvn package` 并检查产物，不能凭 POM 推断。
