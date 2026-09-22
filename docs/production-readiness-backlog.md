@@ -3,7 +3,7 @@
 > 基线：`ff28eb0`（2026-09-22）
 > 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
 > 状态标记：⬜ 待办 ／ ✅ 已修复
-> 最近更新：2026-09-22 —— 本轮收口 P1-5、P1-6、P1-9、P1-11、P1-12、P1-13，P1 待办剩 7 条
+> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-5、P1-6、P1-9、P1-11、P1-12、P1-13，P1 待办剩 6 条
 
 ---
 
@@ -22,17 +22,37 @@
 
 ## P1（待办）
 
-### P1-1 ⬜ 无方法级授权注解，越权防护全靠手写
+### P1-1 ✅ 无方法级授权注解，越权防护全靠手写 —— 已修复
 
-- **证据**：`SecurityConfig.java:43` 已启用 `@EnableMethodSecurity`，但全项目 `@PreAuthorize` 使用数为 **0**（grep 仅命中该行注释本身）。
-- **影响**：启用注解却不用，等于每新增一个接口都得记得手写归属校验，漏一处就是新的 IDOR —— P0-2 正是这样产生的。
-- **建议**：ADMIN 专属接口补 `@PreAuthorize("hasRole('ADMIN')")`；把「当前用户是否持有该资源」抽成可复用校验组件。
+- **证据（修复前）**：`SecurityConfig` 已启用 `@EnableMethodSecurity`，但全项目 `@PreAuthorize` 使用数为 **0**。
+- **排查结论（重要）**：逐个核对了全部 **50 个**接口的方法级路径，确认它们都正确拼出了
+  `/api/admin/**`、`/api/producer/**`、`/api/disposer/**`、`/api/public/**` 等前缀，
+  **当前没有接口落入 `anyRequest().authenticated()` 的「仅需登录、不限角色」区间**。
+  即 URL 级规则目前是完整覆盖的。
+- **那么为什么仍要加**：`WasteController`、`AiController`、`RouteController`、`StatisticsController`
+  的类级前缀都是 `/api`，实际权限**完全依赖方法级路径的字符串拼写**。一旦有人重构路径或新增接口时写错前缀，
+  权限会**静默降级**为"只要登录就能访问"，且不会有任何报错 —— 这正是 P0-2 那类问题的温床。
+- **修复**：新增 **21 处** `@PreAuthorize`（7 个类级 + 14 个方法级），与 URL 规则形成纵深防御：
+  ADMIN → `AdminEnterpriseController`、`WasteController` 的分类管理、`AiController` 的知识库管理；
+  PRODUCER → `ProducerController`、`ProducerOrderController`、`WasteController` 的固废管理；
+  DISPOSER → `DisposalController`、`DisposerController`、`DisposerProductController`、`RouteController`。
+  混合前缀的 Controller（`WasteController`、`AiController`）按方法逐个标注，公开方法保持无注解。
+- **验证**：E2E 实测 PRODUCER 访问 ADMIN / DISPOSER 接口均 **403**，访问本角色接口 **200**，匿名 **401**。
 
-### P1-2 ⬜ 登录限流为单机内存实现，且无淘汰上限
+### P1-2 ✅ 登录限流为单机内存实现，且无淘汰上限 —— 已修复
 
-- **证据**：`LoginRateLimiter.java:27` 使用 `ConcurrentHashMap<String, AttemptRecord>`；条目仅在 `isLocked()` / `clearAttempts()` 被调用时才移除。
-- **影响**：① 多实例部署下限流失效；② 攻击者用海量不同用户名调用 `recordFailure`，map 会**无限增长且不自动过期**（内存 DoS）。
-- **建议**：迁移到 Redis（本项目缓存 Redis 已就绪）+ 固定窗口/令牌桶；退一步也至少要加最大条目数 + 定时清理。
+- **证据（修复前）**：`LoginRateLimiter` 使用 `ConcurrentHashMap<String, AttemptRecord>`；
+  条目仅在 `isLocked()` / `clearAttempts()` 被调用时才移除。
+- **影响**：① 多实例部署时各实例计数独立，轮询实例即可绕过限流；② 用海量随机用户名调用
+  `recordFailure` 会让 Map **无限增长且不自动过期**（内存 DoS）。
+- **修复**：迁移到 Redis（`StringRedisTemplate`）。计数用 `INCR` + 首次失败设 5 分钟窗口 TTL，
+  达到 5 次写入 15 分钟锁定标记；登录成功删除两个 key。计数天然跨实例共享，并由 TTL 自动过期。
+  同时给 `solid-waste-auth` 模块补上 `spring-boot-starter-data-redis` 依赖。
+- **可用性取舍（fail-open）**：Redis 异常时限流降级为「不限制」并记录 error 日志，
+  避免一次 Redis 故障放大成全站无法登录。
+- **验证**：E2E 实测连续 5 次错误密码后，第 6 次**即使使用正确密码**仍被拦截
+  （提示"登录尝试过于频繁，请在 15 分钟后重试"）；对照账号不受影响（按用户名隔离）；
+  Redis 中确认存在 `login:fail:<user>` = 5 与 `login:lock:<user>`（TTL 796s，类型 string 值 `"1"`）。
 
 ### P1-3 ⬜ 无审计留痕
 
@@ -145,6 +165,15 @@
   切换向量库实例必须改代码重新打包。
 - **修复**：`AiConfig#vectorStore` 改为 `@Value` 注入上述五项，让 yml 成为唯一事实来源，默认值与原硬编码一致。
 - **验证**：全模块编译打包 SUCCESS + 全量 167 个单元测试通过（0 失败 0 错误）。
+
+### P1-14 ⬜ AI 对话接口完全匿名开放，存在 API 额度被刷风险
+
+- **证据**：`AiController` 的 `/api/public/ai/chat` 位于公开白名单内（`SecurityWhitelist.PUBLIC_PATHS`
+  含 `/api/public/**`），任何未登录者均可调用，后端会真实请求 DeepSeek API。
+- **影响**：这不是数据泄露，而是**成本与滥用风险** —— 匿名脚本可无上限消耗付费 LLM 额度，
+  且现有登录限流（P1-2）对匿名调用完全不适用。同时接口响应耗时较长，也容易被用作资源耗尽手段。
+- **建议**：为该接口单独加匿名调用限流（按 IP，可复用 Redis）；或改为需登录后使用；
+  至少补充调用量监控与配额告警。
 
 ---
 
