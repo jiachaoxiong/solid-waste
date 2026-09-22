@@ -152,11 +152,19 @@
   导致 int 属性绑定失败时报 `NumberFormatException` 而非"缺少环境变量"，掩盖了真实原因；
   已改为 `${REDIS_PORT:6379}` —— 端口写错只会连不上并立即报错，不存在静默连错风险。
 
-### P1-8 ⬜ JWT 无吊销与刷新机制
+### P1-8 ⬜ JWT 无吊销与刷新机制（待单独排期）
 
-- **证据**：`refreshToken` / `revoke` / `blacklist` grep **0 命中**；`application.yml:83` `expiration: 86400000`（24h）；前端 token 存 localStorage。
+- **证据**：`refreshToken` / `revoke` / `blacklist` grep **0 命中**；`jwt.expiration` 为 86400000（24 小时）；
+  前端 token 存 localStorage。
 - **影响**：注销、改密、管理员禁用账号后，已签发 token 仍可用满 24 小时；localStorage 易受 XSS 窃取。
-- **建议**：短期 access token + refresh token；Redis 黑名单（缓存 Redis 已就绪，实现成本已降低）；改 HttpOnly + Secure Cookie。
+- **实施建议（建议拆两步，本轮未做）**：
+  1. **后端部分（不涉及前端）**：签发短期 access token + refresh token，refresh token 存 Redis 并支持吊销；
+     注销 / 改密时删除对应 refresh token。可直接复用本轮已建好的 Redis 基建（P1-2）与
+     限流组件（P1-14）。
+  2. **前端部分**：access token 改由 HttpOnly + Secure Cookie 承载，同步调整前端请求方式
+     （`credentials: include`）与 CORS 配置，彻底消除 XSS 窃取风险。
+- **排期说明**：需要前后端联动改造，改动面大于其余 P1 项，故未纳入本轮。
+  当前状态为「已知风险、未修复」，正式上线前至少应完成第 1 步。
 
 ### P1-9 ✅ 打包产物不可执行（`java -jar` 失败）—— 已修复
 
