@@ -23,7 +23,8 @@ import redis.clients.jedis.JedisPooled;
  *
  * - DeepSeek：通过 spring.ai.openai.* 自动配置（OpenAiChatModel）
  * - 通义千问 Embedding：手动创建 OpenAiEmbeddingModel（读取自定义配置）
- * - Redis VectorStore：手动创建 RedisVectorStore Bean（连接 Docker Redis Stack 端口 16379）
+ * - Redis VectorStore：手动创建 RedisVectorStore Bean，连接地址 / 索引名 / 前缀 /
+ *   建表开关均取自 spring.ai.vectorstore.redis.* 配置（默认 Docker Redis Stack 端口 16379）
  */
 @Configuration
 public class AiConfig {
@@ -37,6 +38,27 @@ public class AiConfig {
 
     @Value("${spring.ai.embedding.qwen.model:text-embedding-v3}")
     private String qwenModel;
+
+    /**
+     * Redis 向量库连接配置 —— 与 application.yml 的 spring.ai.vectorstore.redis.* 对齐。
+     *
+     * 此前这些值被硬编码在 vectorStore() 方法体里，导致 yml 中对应的配置项全部失效
+     * （改配置不生效的隐性陷阱）。现改为统一从配置读取，yml 为唯一事实来源。
+     */
+    @Value("${spring.ai.vectorstore.redis.host:localhost}")
+    private String vectorStoreHost;
+
+    @Value("${spring.ai.vectorstore.redis.port:16379}")
+    private int vectorStorePort;
+
+    @Value("${spring.ai.vectorstore.redis.index:solid-waste-rag}")
+    private String vectorStoreIndex;
+
+    @Value("${spring.ai.vectorstore.redis.prefix:kb:}")
+    private String vectorStorePrefix;
+
+    @Value("${spring.ai.vectorstore.redis.initialize-schema:true}")
+    private boolean vectorStoreInitializeSchema;
 
     /**
      * 通义千问 Embedding API（手动创建，不干扰 DeepSeek 的自动配置）
@@ -62,16 +84,16 @@ public class AiConfig {
     }
 
     /**
-     * Redis Stack 向量存储 —— 持久化到 Docker Redis Stack（端口 16379）
+     * Redis Stack 向量存储 —— 持久化到 Docker Redis Stack
      * 手动创建 RedisVectorStore（绕过自动配置，直接使用 JedisPooled）
      */
     @Bean
     public VectorStore vectorStore(EmbeddingModel embeddingModel) {
-        JedisPooled jedisPooled = new JedisPooled("localhost", 16379);
+        JedisPooled jedisPooled = new JedisPooled(vectorStoreHost, vectorStorePort);
         return RedisVectorStore.builder(jedisPooled, embeddingModel)
-                .indexName("solid-waste-rag")
-                .prefix("kb:")
-                .initializeSchema(true)
+                .indexName(vectorStoreIndex)
+                .prefix(vectorStorePrefix)
+                .initializeSchema(vectorStoreInitializeSchema)
                 // 注册元数据字段，使 kb_id/doc_id/filename 可过滤检索
                 .metadataFields(
                         RedisVectorStore.MetadataField.numeric("kb_id"),

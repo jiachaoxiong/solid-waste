@@ -54,6 +54,8 @@ spring:
         model: text-embedding-v3
 
     # Redis Stack 向量存储（Docker 容器，端口 16379）
+    # 注意：以下各项由 AiConfig#vectorStore 手动读取（本项目绕过 Spring AI 自动配置），
+    #      因此修改此处即可生效，无需改动 Java 代码。
     vectorstore:
       redis:
         host: ${REDIS_STACK_HOST:localhost}
