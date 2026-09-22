@@ -3,7 +3,7 @@
 > 基线：`ff28eb0`（2026-09-22）
 > 原则：每条都标注**可复现的证据**（`文件:行` 或可执行命令），不写凭印象的断言。
 > 状态标记：⬜ 待办 ／ ✅ 已修复
-> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-5、P1-6、P1-9、P1-11、P1-12、P1-13，P1 待办剩 6 条
+> 最近更新：2026-09-22 —— 已收口 P1-1、P1-2、P1-5、P1-6、P1-7、P1-9、P1-10、P1-11、P1-12、P1-13，P1 待办剩 4 条
 
 ---
 
@@ -100,12 +100,23 @@
   `/actuator/health/liveness` → 200；`/actuator/info` → 200；未暴露的 `/actuator/env` → 401；
   公开接口与 `/doc.html` 仍可匿名访问，受保护接口仍 401；日志成功落盘至 `logs/`。
 
-### P1-7 ⬜ 配置未分环境，且存在敏感默认值
+### P1-7 ✅ 配置未分环境，且存在敏感默认值 —— 已修复
 
-- **证据**：只有单个 `application.yml`；`application.yml:14` 为 `password: ${DB_PASSWORD:123456}`；
-  `application.yml:12` 的 JDBC URL 硬编码 `localhost:3306`。
+- **证据（修复前）**：只有单个 `application.yml`，其中 `password: ${DB_PASSWORD:123456}`，
+  JDBC URL 硬编码 `localhost:3306`。
 - **影响**：生产若漏注入环境变量会**静默使用 123456**；无法区分 dev/prod。
-- **建议**：拆 `application-dev.yml` / `application-prod.yml`；去掉密码默认值（缺失即启动失败，快速暴露）；URL 变量化。
+- **修复**：拆为三个文件
+  - `application.yml` —— 公共配置，`spring.profiles.active` 默认 `dev`；
+  - `application-dev.yml` —— 本机默认值，保证 clone 后**零环境变量即可启动**；
+  - `application-prod.yml` —— **不提供任何连接信息默认值**，缺失即启动失败，同时关闭 API 文档。
+- **设计原则**：宁可起不来，也绝不能静默连到错误的数据库、或用弱默认密码连上生产库。
+- **验证（实测）**：
+  - dev：不设任何环境变量即可启动，`/actuator/health` → 200 `UP`；E2E 9/9 通过；
+  - prod：零变量启动 **fail-fast**（`Could not resolve placeholder 'JWT_SECRET'`），
+    确认不再回退到 123456。
+- **顺带修正**：prod 中 `spring.data.redis.port` 原写成无默认的 `${REDIS_PORT}`，
+  导致 int 属性绑定失败时报 `NumberFormatException` 而非"缺少环境变量"，掩盖了真实原因；
+  已改为 `${REDIS_PORT:6379}` —— 端口写错只会连不上并立即报错，不存在静默连错风险。
 
 ### P1-8 ⬜ JWT 无吊销与刷新机制
 
@@ -129,11 +140,24 @@
   `exclude`，`solid-waste-server/pom.xml` 中虽引用了插件却**未声明 execution** → repackage 从未执行。
 - **修复**：在 `solid-waste-server/pom.xml` 中显式声明 `repackage` execution。
 
-### P1-10 ⬜ 交付物与工程化缺失
+### P1-10 ✅ 交付物与工程化缺失 —— 已修复
 
-- **证据**：无 `Dockerfile`、无 `mvnw`（Maven Wrapper）、无 `.gitattributes`、无 CI 配置（`.github/`、`Jenkinsfile` 均不存在）。
-- **影响**：构建强依赖本机环境（本项目已因 JDK 版本不一致踩过坑）；无自动化门禁；跨平台协作时行尾会漂移（当前 git 持续告警 LF→CRLF）。
-- **建议**：补 Maven Wrapper、Dockerfile、CI（构建 + 测试）、`.gitattributes`；数据库变更可引入 Flyway 版本化。
+- **证据（修复前）**：无 `Dockerfile`、无 `mvnw`、无 `.gitattributes`、无 CI 配置。
+- **影响**：构建强依赖本机环境（本项目已因 JDK 版本不一致踩过坑）；无自动化门禁；
+  行尾跨平台漂移（git 持续告警 LF→CRLF）。
+- **修复**：
+  1. **Maven Wrapper**（`mvnw` / `mvnw.cmd` / `.mvn/wrapper/`，only-script 类型，固定 Maven 3.9.9）；
+  2. **`.gitattributes`** —— `* text=auto eol=lf`，Windows 脚本保持 CRLF，二进制不做转换；
+  3. **`Dockerfile`** —— 多阶段构建（依赖层缓存 → repackage fat jar → 非 root 运行 → Actuator
+     HEALTHCHECK），默认 `SPRING_PROFILES_ACTIVE=prod`；
+  4. **`.dockerignore`** —— 排除 target / node_modules / .env / docs 等；
+  5. **GitHub Actions CI** —— JDK 21 + `mvn clean verify` + 上传测试报告，并**校验 fat jar 的
+     `Main-Class` 存在**（防止 repackage 再次静默失效）。
+- **验证**：
+  - `mvnw.cmd -v` 实测可用（自动下载并使用 Maven 3.9.9 + JDK 21）；
+  - 已确认 `SolidWasteApplicationTest` 为纯反射断言、不加载 Spring 上下文，全部 187 个测试自包含，
+    故 CI 无需 MySQL / Redis 即可跑通。
+- **遗留**：数据库变更尚未引入 Flyway；CI 按 GitHub Actions 编写，若用 GitLab CI / Jenkins 需改写。
 
 ### P1-11 ✅ 异常分类不精细 —— 已修复
 
