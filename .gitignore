@@ -6,6 +6,8 @@ target/
 # Node
 node_modules/
 dist/
+# pnpm 的内容寻址存储（某些环境下 pnpm 会把 store 放在项目内）
+.pnpm-store/
 
 # IDE
 .idea/
