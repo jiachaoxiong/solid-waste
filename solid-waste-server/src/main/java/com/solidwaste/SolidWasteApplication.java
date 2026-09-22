@@ -3,6 +3,7 @@ package com.solidwaste;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 import org.springframework.cache.annotation.EnableCaching;
 
 /**
@@ -26,13 +27,18 @@ import org.springframework.cache.annotation.EnableCaching;
  * 核心注解说明：
  * <ul>
  *   <li>{@code @SpringBootApplication(scanBasePackages = "com.solidwaste")} —— 扫描所有子模块的组件</li>
+ *   <li>{@code exclude = UserDetailsServiceAutoConfiguration.class} —— 关闭 Spring Security
+ *       的默认内存用户自动配置。本项目鉴权完全基于 JWT，若不排除，容器内会被注册一个
+ *       用户名 {@code user} 的默认账号，且随机密码会打印到启动日志中，属于不应存在的入口</li>
  *   <li>{@code @MapperScan("com.solidwaste.**.mapper")} —— 扫描所有子模块的 MyBatis Mapper 接口</li>
  *   <li>{@code @EnableCaching} —— 启用 Spring Cache 缓存支持</li>
  * </ul>
  *
  * @author solid-waste
  */
-@SpringBootApplication(scanBasePackages = "com.solidwaste")
+@SpringBootApplication(
+        scanBasePackages = "com.solidwaste",
+        exclude = UserDetailsServiceAutoConfiguration.class)
 @MapperScan("com.solidwaste.**.mapper")  // 递归扫描所有子模块中的 Mapper 接口
 @EnableCaching  // 启用声明式缓存（配合 @Cacheable、@CacheEvict 使用）
 public class SolidWasteApplication {
