@@ -1,6 +1,7 @@
 package com.solidwaste.statistics.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.solidwaste.common.enums.OrderStatusEnum;
 import com.solidwaste.disposal.entity.DisposalOrder;
 import com.solidwaste.disposal.mapper.DisposalOrderMapper;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
@@ -8,6 +9,7 @@ import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import com.solidwaste.statistics.dto.OverviewVO;
+import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
 import com.solidwaste.statistics.service.StatisticsService;
 import com.solidwaste.waste.entity.WasteCategory;
@@ -484,5 +486,65 @@ public class StatisticsServiceImpl implements StatisticsService {
                 (Long) b.get("completedOrders"),
                 (Long) a.get("completedOrders")));
         return result;
+    }
+
+    /**
+     * 获取<b>某个产生企业自己的</b>工作台概览（按企业过滤，不是全表计数）
+     * <p>
+     * 与 {@link #getOverview()} 的本质区别：那个是平台级全表计数，供官网/管理端使用；
+     * 本方法是"我这个企业有多少"，供产生企业端工作台使用。两者口径不可互换 ——
+     * 历史上工作台误用了平台概览，导致新企业看到"我的固废 11 条"（那是全平台的数）。
+     * <p>
+     * <b>两个指标的口径与取数</b>：
+     * <ul>
+     *   <li><b>我的固废</b>：{@code producer_id = 企业ID} 且 {@code status != 0}。
+     *       之所以排除已下架(0)，是为了与「我的固废」列表页
+     *       （{@code WasteController#listByProducer} 的 {@code status != 0}）保持<b>同一个口径</b>，
+     *       否则会出现"卡片显示 N 条、点进列表却是空的"。已处置(3) 的历史固废仍计入。</li>
+     *   <li><b>合作处置企业</b>：取该企业的订单后，对 {@code disposer_id} 在内存去重。
+     *       <b>排除已取消订单</b>：取消意味着并未真正合作，计入会让"合作过的处置企业"虚高。</li>
+     * </ul>
+     * <p>
+     * <b>注意（扩展性）</b>：与类注释所述一致，本方法同样是"取数 + 内存聚合"，
+     * 没有下推到 SQL 的 {@code COUNT(DISTINCT ...)}。企业订单量很大时应改写为聚合查询；
+     * 当前实现与本文件其余方法保持同一风格，便于统一优化。
+     * <p>
+     * <b>注意（边界）</b>：入参为 null 时两个 {@code eq(..., null)} 条件匹配不到任何行，
+     * 因此返回两个 0 而不是抛异常或全表返回；空结果也绝不会变成 null。
+     *
+     * @param producerEnterpriseId 产生企业ID（{@code t_producer_enterprise.id}）
+     * @return 企业自身口径的概览，字段全部有值，<b>不会为 null</b>
+     */
+    @Override
+    public ProducerOverviewVO getProducerOverview(Long producerEnterpriseId) {
+        ProducerOverviewVO vo = new ProducerOverviewVO();
+
+        // 我的固废：按 producer_id 过滤（不是 selectCount(null)），并排除已下架，口径与列表页一致
+        vo.setMyWasteCount(wasteInfoMapper.selectCount(
+                new LambdaQueryWrapper<WasteInfo>()
+                        .eq(WasteInfo::getProducerId, producerEnterpriseId)
+                        .ne(WasteInfo::getStatus, 0)));
+
+        // 合作处置企业：只取该企业的订单，排除已取消后按处置企业去重
+        // 注意：这里刻意【不】用 .select(DisposalOrder::getDisposerId) 只查一列 ——
+        // 该重载会在构造 wrapper 时就立刻把方法引用解析成列名（需要 MyBatis-Plus 的
+        // TableInfo 缓存，纯单元测试环境下没有），而 eq/ne 是延迟解析的，因此
+        // 只查一列会让本方法无法被单元测试覆盖。与类注释一致：本项目统一采用
+        // "取数 + 内存聚合"，将来要优化成 SQL 的 COUNT(DISTINCT ...) 时应整体改写。
+        List<DisposalOrder> orders = orderMapper.selectList(
+                new LambdaQueryWrapper<DisposalOrder>()
+                        .eq(DisposalOrder::getProducerId, producerEnterpriseId)
+                        .ne(DisposalOrder::getStatus, OrderStatusEnum.CANCELLED.getCode()));
+
+        // 用 equals 而非 == 比较可能的 null 值：disposer_id 在表结构上可空，
+        // 脏数据（没有承接企业）应被跳过而不是让整个接口抛 NPE
+        long partnerCount = orders.stream()
+                .map(DisposalOrder::getDisposerId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .count();
+        vo.setPartnerDisposers(partnerCount);
+
+        return vo;
     }
 }

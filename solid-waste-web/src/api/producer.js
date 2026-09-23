@@ -28,6 +28,22 @@ export function offlineWaste(wasteId) {
   return request.delete(`/producer/waste/${wasteId}`)
 }
 
+/**
+ * 获取【当前产生企业自己】的工作台概览
+ *
+ * 与 `@/api/public` 的 getOverview() 口径完全不同，不要混用：
+ *   - getOverview()          → 平台级全表计数，匿名可访问，回答"平台上总共有多少"
+ *   - getProducerOverview()  → 按登录企业过滤，需要 PRODUCER 身份，回答"我这个企业有多少"
+ *
+ * 历史教训：工作台曾经用 getOverview() 填充「我的固废」，于是没有发布过任何固废的
+ * 新企业也会看到"我的固废 11 条"（那是全平台的累计发布数）。
+ *
+ * 无需传企业ID：统计范围完全由后端从 JWT 推导，客户端无法指定统计哪个企业。
+ */
+export function getProducerOverview() {
+  return request.get('/producer/statistics/overview')
+}
+
 /** 查询我的固废 */
 export function getMyWaste(producerId, page, size) {
   return request.get('/producer/waste/list', { params: { producerId, page, size } })

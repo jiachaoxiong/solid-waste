@@ -28,7 +28,9 @@ import java.util.Map;
  * <ul>
  *   <li><b>路径前缀 {@code /api/public/**}</b>：这四个接口位于安全白名单中，
  *       不校验 JWT，因此方法体内<b>拿不到当前登录用户</b>。
- *       切勿在此类中新增依赖登录态的接口（如"我的统计"），应另建受保护路径。</li>
+ *       切勿在此类中新增依赖登录态的接口（如"我的统计"），应另建受保护路径 ——
+ *       产生企业端工作台的「我的」口径指标就放在
+ *       {@link ProducerStatisticsController}（{@code /api/producer/statistics/**}）。</li>
  *   <li><b>统一包一层 {@link Result}</b>：响应体形如
  *       {@code {"code":200,"message":"操作成功","data":...}}，
  *       正常路径下 HTTP 状态码恒为 200，前端必须判断 {@code code} 而不是 HTTP 状态。</li>

@@ -8,6 +8,7 @@ import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import com.solidwaste.statistics.dto.OverviewVO;
+import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
 import com.solidwaste.waste.entity.WasteCategory;
 import com.solidwaste.waste.entity.WasteInfo;
@@ -342,6 +343,90 @@ class StatisticsServiceImplTest {
             order.setStatus(5); // 已完成
             order.setAgreedQuantity(new BigDecimal("10"));
             order.setRating(rating);
+            return order;
+        }
+    }
+
+    // ==================== 产生企业自己的工作台概览 ====================
+
+    @Nested
+    @DisplayName("产生企业概览 - getProducerOverview")
+    class GetProducerOverviewTests {
+
+        /**
+         * 测试：两个指标都必须按当前企业过滤
+         * <p>
+         * 这是本方法存在的全部意义 —— 工作台曾误用平台级全表计数，
+         * 导致没有发布过固废的新企业显示「我的固废 11 条」。
+         */
+        @Test
+        @DisplayName("按企业过滤 - 固废数与订单数都限定在当前企业")
+        void shouldScopeBothMetricsToCurrentEnterprise() {
+            when(wasteInfoMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(3L);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(buildOrder(10L, 1), buildOrder(11L, 5)));
+
+            ProducerOverviewVO vo = statisticsService.getProducerOverview(18L);
+
+            assertThat(vo.getMyWasteCount()).isEqualTo(3L);
+            assertThat(vo.getPartnerDisposers()).isEqualTo(2L);
+        }
+
+        /**
+         * 测试：同一个处置企业的多个订单只算一家（去重）
+         */
+        @Test
+        @DisplayName("去重 - 同一处置企业的多个订单只计一家")
+        void shouldCountDistinctDisposers() {
+            when(wasteInfoMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(buildOrder(10L, 1), buildOrder(10L, 3), buildOrder(10L, 5)));
+
+            ProducerOverviewVO vo = statisticsService.getProducerOverview(1L);
+
+            assertThat(vo.getPartnerDisposers()).isEqualTo(1L);
+        }
+
+        /**
+         * 测试：disposer_id 为空的脏数据要被跳过而不是抛 NPE
+         * <p>
+         * {@code t_disposal_order.disposer_id} 在表结构上可空，不能假设一定有值。
+         */
+        @Test
+        @DisplayName("脏数据 - disposer_id 为 null 时跳过而不是抛 NPE")
+        void shouldSkipNullDisposerId() {
+            when(wasteInfoMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(buildOrder(null, 1), buildOrder(10L, 1)));
+
+            ProducerOverviewVO vo = statisticsService.getProducerOverview(1L);
+
+            assertThat(vo.getPartnerDisposers()).isEqualTo(1L);
+        }
+
+        /**
+         * 测试：新企业（既无固废也无订单）返回 0 而不是 null
+         */
+        @Test
+        @DisplayName("新企业 - 无固废无订单时返回 0 而不是 null")
+        void shouldReturnZeroForBrandNewEnterprise() {
+            when(wasteInfoMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+            ProducerOverviewVO vo = statisticsService.getProducerOverview(99L);
+
+            assertThat(vo).isNotNull();
+            assertThat(vo.getMyWasteCount()).isZero();
+            assertThat(vo.getPartnerDisposers()).isZero();
+        }
+
+        /**
+         * 构建订单的辅助方法（本测试只关心 disposer_id 与 status 两个字段）
+         */
+        private DisposalOrder buildOrder(Long disposerId, int status) {
+            DisposalOrder order = new DisposalOrder();
+            order.setDisposerId(disposerId);
+            order.setStatus(status);
             return order;
         }
     }

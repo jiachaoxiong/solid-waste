@@ -1,6 +1,7 @@
 package com.solidwaste.statistics.service;
 
 import com.solidwaste.statistics.dto.OverviewVO;
+import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
 
 import java.util.List;
@@ -103,4 +104,33 @@ public interface StatisticsService {
      * @return 企业排名列表，按完成订单数降序；无处置企业时返回<b>空列表</b>（不是 null）
      */
     List<Map<String, Object>> getEnterpriseRanking();
+
+    /**
+     * 获取<b>某个产生企业自己的</b>工作台概览
+     * <p>
+     * 与 {@link #getOverview()}（平台级全表计数）不同，本方法的所有指标都<b>按企业过滤</b>，
+     * 供产生企业端「工作台」使用。两者的口径差异是刻意的：
+     * 平台概览回答"平台上总共有多少"，本方法回答"我这个企业有多少"。
+     * <p>
+     * <b>口径</b>：
+     * <ul>
+     *   <li>{@code myWasteCount}：{@code producer_id = 入参企业ID} 且 {@code status != 0}
+     *       （与「我的固废」列表页一致，不含已下架）</li>
+     *   <li>{@code partnerDisposers}：该企业订单中出现过的 {@code disposer_id} 去重计数，
+     *       <b>不含已取消订单</b></li>
+     * </ul>
+     * <p>
+     * <b>注意</b>：入参必须是<b>企业ID</b>而不是用户ID（{@code t_waste_info.producer_id}
+     * 与 {@code t_disposal_order.producer_id} 存的都是企业ID）；
+     * 调用方需自行把 JWT 中的 userId 换算成企业ID。
+     * <p>
+     * <b>注意</b>：新企业没有固废也没有订单时返回的两个计数都是 {@code 0}，
+     * <b>不会返回 null</b>，也不会因为"查不到数据"而抛异常。
+     *
+     * @param producerEnterpriseId 产生企业ID（{@code t_producer_enterprise.id}）
+     *                             —— 不可为 null；传 null 时两个计数都会是 0
+     *                             （{@code producer_id = null} 匹配不到任何行）
+     * @return 企业自身口径的概览，字段全部有值，<b>不会为 null</b>
+     */
+    ProducerOverviewVO getProducerOverview(Long producerEnterpriseId);
 }
