@@ -16,7 +16,8 @@
         <el-table-column prop="name" label="企业名称" min-width="180" />
         <el-table-column prop="type" label="企业类型" width="100" align="center">
           <template #default="{ row }">
-            <el-tag :type="row.type === 'PRODUCER' ? '' : 'success'">
+            <!-- type 必须是 primary/success/info/warning/danger 之一：传空串会触发 Element Plus 校验警告 -->
+            <el-tag :type="row.type === 'PRODUCER' ? 'primary' : 'success'">
               {{ row.type === 'PRODUCER' ? '产生企业' : '处置企业' }}
             </el-tag>
           </template>

@@ -13,7 +13,8 @@
           <template #header>
             <div class="card-header">
               <h2>{{ enterprise.name }}</h2>
-              <el-tag :type="enterprise.type === 'PRODUCER' ? '' : 'success'">
+              <!-- type 必须是 primary/success/info/warning/danger 之一：传空串会触发 Element Plus 校验警告 -->
+              <el-tag :type="enterprise.type === 'PRODUCER' ? 'primary' : 'success'">
                 {{ enterprise.type === 'PRODUCER' ? '产生企业' : '处置企业' }}
               </el-tag>
             </div>

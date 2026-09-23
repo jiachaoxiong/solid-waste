@@ -14,7 +14,8 @@
         <el-table-column prop="categoryCode" label="分类编码" width="140" align="center" />
         <el-table-column prop="level" label="层级" width="80" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.level === 1 ? '' : row.level === 2 ? 'success' : 'info'">
+            <!-- type 必须是 primary/success/info/warning/danger 之一：传空串会触发 Element Plus 校验警告 -->
+            <el-tag size="small" :type="row.level === 1 ? 'primary' : row.level === 2 ? 'success' : 'info'">
               {{ row.level === 1 ? '一级' : row.level === 2 ? '二级' : '三级' }}
             </el-tag>
           </template>
