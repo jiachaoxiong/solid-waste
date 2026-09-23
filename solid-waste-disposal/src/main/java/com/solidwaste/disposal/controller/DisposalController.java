@@ -25,6 +25,21 @@ import org.springframework.web.bind.annotation.*;
  * </ul>
  *
  * 处置企业侧的核心接口，包括浏览固废市场、提交处置方案、管理订单状态。
+ * <p>
+ * <b>关键设计 / 约定</b>：
+ * <ul>
+ *   <li><b>身份来源</b>：所有需要「我是谁」的接口都从 {@link CurrentUserUtil} 读取 JWT 身份，
+ *       请求体中<b>不接受</b> disposerId 之类的归属参数，从根上杜绝越权（IDOR）。</li>
+ *   <li><b>双层鉴权</b>：类级 {@code @PreAuthorize("hasRole('DISPOSER')")} 与 URL 级规则双重保障；
+ *       业务归属（这张订单/这个产品是不是我的）由 Service 层再做一次校验。</li>
+ *   <li><b>分页收口</b>：page / size 一律经 {@link PageUtils} 归一化，防止超大 size 拖垮数据库。</li>
+ * </ul>
+ * <p>
+ * <b>注意</b>：本控制器返回的订单状态只有「写入」没有「流转校验」，
+ * {@code /order/{orderId}/progress} 传入任意状态码都会被接受，前端必须保证提交顺序。
+ * <p>
+ * <b>注意</b>：接口抛出的 {@link com.solidwaste.common.BusinessException} 由全局异常处理器
+ * 统一转成带错误码与提示信息的响应，控制器不做 try-catch，保持代码简洁。
  *
  * @author solid-waste
  */
@@ -62,9 +77,11 @@ public class DisposalController {
      *
      * @param dto 处置方案，包含处置方式、方案内容、报价、约定处置量
      * @return 生成的处置订单VO
+     * @throws com.solidwaste.common.BusinessException 如果固废已被他人接单、已失效，或本企业信息未完善
      */
     @PostMapping("/plan/submit")
     public Result<DisposalOrderVO> submitPlan(@Valid @RequestBody DisposalPlanDTO dto) {
+        // 处置企业身份取自 JWT，客户端无法伪造成他人接单
         DisposalOrderVO order = disposalService.submitPlan(CurrentUserUtil.getUserId(), dto);
         return Result.ok("处置方案提交成功", order);
     }
@@ -84,6 +101,7 @@ public class DisposalController {
             @RequestParam(required = false) Integer status,
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
+        // 只按 JWT 身份查询本企业的订单，服务层会完成 userId → 企业ID 的换算
         return Result.ok(disposalService.queryOrders(CurrentUserUtil.getUserId(), status,
                 PageUtils.normalizePage(page), PageUtils.normalizeSize(size)));
     }
@@ -96,9 +114,11 @@ public class DisposalController {
      *
      * @param orderId 订单ID（路径参数）
      * @return 订单详情VO
+     * @throws com.solidwaste.common.BusinessException 如果订单不存在，或当前企业不是该订单的参与方（403）
      */
     @GetMapping("/order/{orderId}")
     public Result<DisposalOrderVO> orderDetail(@PathVariable Long orderId) {
+        // 传入 JWT 用户ID，由服务层判断其是否属于订单的产废方或处置方
         return Result.ok(disposalService.getOrderDetail(orderId, CurrentUserUtil.getUserId()));
     }
 
@@ -107,15 +127,20 @@ public class DisposalController {
      * <p>
      * 处置过程中更新订单状态（如确认→运输中→处置中→已完成）。
      * 当状态更新为「已完成」时，自动将关联固废状态更新为「已处置」。
+     * <p>
+     * 注意：服务端不校验状态流转顺序（例如必须从「已确认」逐级推进），
+     * 传入任意状态码都会被写入数据库，顺序正确性由前端保证。
      *
      * @param orderId 订单ID（路径参数）
      * @param status  新状态码
      * @return 操作结果
+     * @throws com.solidwaste.common.BusinessException 如果订单不存在，或该订单不属于当前企业（无权操作）
      */
     @PutMapping("/order/{orderId}/progress")
     public Result<Void> updateProgress(
             @PathVariable Long orderId,
             @RequestParam Integer status) {
+        // 归属校验在服务层完成：只能推进自己企业的订单
         disposalService.updateProgress(orderId, status, CurrentUserUtil.getUserId());
         return Result.ok("处置进度更新成功", null);
     }
@@ -128,9 +153,11 @@ public class DisposalController {
      *
      * @param orderId 订单ID（路径参数）
      * @return 操作结果
+     * @throws com.solidwaste.common.BusinessException 如果订单不存在、不属于当前企业（403），或已不是「待确认」状态
      */
     @PutMapping("/order/{orderId}/cancel")
     public Result<Void> cancelOrder(@PathVariable Long orderId) {
+        // 仅本订单的处置企业可取消；取消后固废回到「待处置」供他人重新接单
         disposalService.cancelOrder(orderId, CurrentUserUtil.getUserId());
         return Result.ok("订单已取消", null);
     }

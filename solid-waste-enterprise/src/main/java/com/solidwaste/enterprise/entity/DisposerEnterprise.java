@@ -16,6 +16,24 @@ import java.math.BigDecimal;
  * <p>
  * 使用 @Data 生成 getter/setter，@EqualsAndHashCode(callSuper = true) 包含父类字段的 equals/hashCode，
  * @TableName 映射到 MySQL 表 t_disposer_enterprise。
+ * <p>
+ * <b>关键约定（务必区分两个 ID）</b>：
+ * <ul>
+ *   <li>{@link #userId} 是<b>用户ID</b>（登录账号 / JWT 身份），接口层拿到的是它；
+ *       必须先用它查出本记录，才能得到企业ID。</li>
+ *   <li>{@code id}（继承自 BaseEntity）才是<b>企业ID</b>，是处置订单 t_disposal_order.disposer_id、
+ *       管理端合并列表中的 id，也是公开详情接口 /api/public/enterprise/disposer/{id} 的入参。</li>
+ *   <li>二者类型都是 Long，混用不会编译报错，只会表现为「查不到数据」，排查时优先怀疑这里。</li>
+ * </ul>
+ * <p>
+ * <b>审核状态</b>：{@link #auditStatus} 取值为 0-待审 / 1-已通过 / 2-已驳回（对应 AuditStatusEnum）；
+ * 企业资料每次变更都会被业务层重置为 0，需管理员重新审核。
+ * <p>
+ * <b>与产生企业实体的差异</b>：本表用 {@link #disposalTypes} / {@link #disposalCapacity} 描述处置能力，
+ * <b>没有</b> industryType 列；管理端 UNION ALL 合并时必须用 NULL 占位补齐列数，否则两侧列不对齐会报错。
+ * <p>
+ * <b>缓存注意</b>：本实体会被 {@code DisposerEnterpriseServiceImpl} 放进 Redis（键 enterprise::disposer:...）。
+ * 新增/删除字段前请确认线上缓存可容忍反序列化差异（BaseEntity 的 serialVersionUID 固定为 1L）。
  *
  * @see com.solidwaste.common.BaseEntity 公共基础实体
  */
@@ -25,24 +43,39 @@ import java.math.BigDecimal;
 public class DisposerEnterprise extends BaseEntity {
 
     /** 关联用户ID（外键，关联用户表） */
+    /**
+     * 补充说明 —— 该列是用户ID，不是企业ID：
+     * <p>
+     * 这是<b>用户ID</b>（登录账号 / JWT 身份），<b>不是</b>本实体的 {@code id}（企业ID）。
+     * 处置订单落库用的是企业ID，因此 {@code submitPlan} 等场景必须先按本字段换算。
+     * <p>
+     * 注意：一个账号只应有一条处置企业资料（代码用 {@code selectOne} 查询），
+     * 若出现重复数据，{@code selectOne} 会抛出 TooManyResultsException 而非返回第一条。
+     */
     private Long userId;
 
     /** 企业名称 */
+    /** 企业名称 —— 列表展示与关键词搜索的匹配字段 */
     private String enterpriseName;
 
     /** 统一社会信用代码（18位，用于企业身份认证） */
+    /** 补充说明：18位统一社会信用代码，当前无格式与唯一性校验，校验责任在前端 */
     private String creditCode;
 
     /** 企业详细地址 */
+    /** 企业详细地址 —— 对外公开字段之一，公开接口会原样返回 */
     private String address;
 
     /** 省份 */
+    /** 省份 —— 用于按地域筛选/统计 */
     private String province;
 
     /** 城市 */
+    /** 城市 —— 用于按地域筛选与地图展示 */
     private String city;
 
     /** 区县 */
+    /** 区县 —— 更细粒度的地域定位 */
     private String district;
 
     /** 企业经度坐标（用于地图展示和空间检索） */
@@ -52,23 +85,44 @@ public class DisposerEnterprise extends BaseEntity {
     private BigDecimal latitude;
 
     /** 联系人姓名 */
+    /** 联系人姓名 —— 对外公开字段之一 */
     private String contactPerson;
 
     /** 联系电话 */
+    /** 联系电话 —— 对外公开字段之一，公开接口未做脱敏处理 */
     private String contactPhone;
 
     /** 年处置能力（单位：吨） */
+    /** 补充说明：对应数据库列 disposal_capacity，公开接口以 annualCapacity 字段对外返回 */
     private BigDecimal disposalCapacity;
 
     /** 可处置固废类型（JSON 数组格式，存储分类ID列表） */
+    /**
+     * 补充说明 —— 该字段的存储形态与使用限制：
+     * <p>
+     * 本字段是<b>字符串</b>而非结构化列，数据库侧无法按分类精确过滤，只能应用层解析；
+     * 当前公开接口同时把它当作 disposalMethod 与 wasteTypes 返回，语义略显含糊，
+     * 前端展示时需自行取舍。
+     */
     private String disposalTypes;
 
     /** 处置许可证文件URL（上传后返回的OSS地址） */
+    /** 补充说明：仅供管理员审核资质时核验，公开详情接口刻意不返回该字段 */
     private String licenseUrl;
 
     /** 企业状态（1:正常 0:停用） */
+    /** 补充说明：与审核状态相互独立，审核通过不代表仍在营业 */
     private Integer status;
 
     /** 审核状态（0:待审 1:已通过 2:已驳回） */
+    /**
+     * 补充说明 —— 审核状态的写入方与缓存影响：
+     * <p>
+     * 由管理端审核接口写入；企业每次更新资料都会被 {@code updateEnterprise} 重置为 0。
+     * <p>
+     * 注意：查询本实体的两个方法都带 Redis 缓存，审核状态变更（走 Mapper 直更，不经过 Service）
+     * <b>不会</b>清除 enterprise::disposer:userId:{userId} 这类缓存，
+     * 若前端发现审核状态未及时刷新，属于缓存未失效的已知现象。
+     */
     private Integer auditStatus;
 }

@@ -5,13 +5,51 @@ import com.solidwaste.ai.dto.ChatResponseVO;
 
 /**
  * AI 智能客服服务接口 —— RAG 增强对话
+ * <p>
+ * <b>职责</b>：对外暴露「提问 → 得到带引用来源的回答」这一唯一能力，
+ * 屏蔽底层 RAG 管道的实现细节（向量化、向量检索、上下文增强、LLM 生成、落库）。
+ * <p>
+ * <b>关键设计与约定</b>
+ * <ul>
+ *   <li><b>单一实现</b>：当前仅 {@code com.solidwaste.ai.chat.impl.ChatServiceImpl} 一个实现，
+ *       由 Spring 注入到 {@code AiController}；因为只有一条管道，
+ *       不需要按条件选择实现，故未使用 {@code @Qualifier}。</li>
+ *   <li><b>入参不含身份对象</b>：只接收一个 {@code userId}（未登录为 0），
+ *       而不是整个登录上下文 —— 便于匿名接口与登录接口共用同一实现。</li>
+ *   <li><b>接口无事务语义</b>：RAG 主流程包含外部付费 API 调用与向量库访问，
+ *       不能纳入数据库事务；对话记录的落库失败也不应影响回答返回。</li>
+ * </ul>
+ * <p>
+ * <b>使用时注意</b>：本方法会真实调用付费 LLM 与 Embedding 接口，
+ * <b>调用方（Controller）必须自行做限流与鉴权</b>，服务层不做任何频率保护。
  */
 public interface ChatService {
     /**
      * 智能客服对话 —— 问题向量化 → 知识库检索 → LLM 生成回答
+     * <p>
+     * 实现需保证：即使知识库检索为空，也返回模型基于自身知识生成的回答（不抛异常）；
+     * 并返回最终使用的会话标识，供前端续接同一会话。
+     * <p>
+     * 注意：实现会在返回前把本次问答写入 {@code t_ai_conversation}，
+     * 因此调用本方法会<b>产生数据库写入副作用</b>，不适合做「只试算不落库」的探查调用。
+     *
      * @param userId  用户ID（未登录时为0）
+     *                 <p>
+     *                 取值范围：{@code >= 0}；{@code 0} 是匿名访客的合并身份，无法区分具体访客。
+     *                 该值仅用于落库留痕，<b>不参与权限判断</b>，故传 null 也不会导致越权，
+     *                 但会以 null 落库（列可空时）或触发数据库非空约束异常。
      * @param request 聊天请求
+     *                 <p>
+     *                 不可为 null；其中 {@code question} 可为 null（无校验注解），
+     *                 {@code sessionId} 允许为 null 但实现会原样落库与回传，
+     *                 建议由调用方先行补齐（Controller 已做该兜底）。
      * @return 回答 + 引用来源
+     *         <p>
+     *         返回对象非 null；{@code sources} 为空列表表示未检索到知识片段，
+     *         此时 {@code answer} 完全来自模型自身知识。
+     * @throws RuntimeException 未声明受检异常；底层 LLM / 向量库（如 Redis 连接失败、
+     *         Embedding 接口超时）抛出的运行时异常会<b>原样向上冒泡</b>，
+     *         由全局异常处理器兜底，调用方若要给出更友好的提示需自行捕获。
      */
     ChatResponseVO chat(Long userId, ChatRequestDTO request);
 }

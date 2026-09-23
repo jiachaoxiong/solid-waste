@@ -42,6 +42,27 @@ import java.util.stream.Collectors;
  * 2. 包括固废企业信息、产品信息、固废信息的管理
  * 3. 使用 MySQL 存储业务数据，Redis 缓存提高查询速率并获取运输路线
  * 4. 针对固废信息、企业信息的复杂关联查询，通过索引优化与SQL语句重构进行优化
+ * <p>
+ * <b>核心设计约定</b>：
+ * <ul>
+ *   <li><b>两种ID不能混用</b>：形参名以 {@code userId} 结尾的是 JWT 中的<b>用户ID</b>；
+ *       而订单表 t_disposal_order 的 producer_id / disposer_id 存的都是<b>企业ID</b>。
+ *       因此每次鉴权都要先用对应的 Mapper 完成 userId → 企业ID 的换算，再与订单字段比对。</li>
+ *   <li><b>并发控制</b>：接单（{@link #submitPlan}）不使用「先查再改」，而是用条件更新
+ *       （{@code UPDATE ... WHERE status = 1}）把裁决权交给数据库行锁，
+ *       影响行数为 0 即表示被其他企业抢先，直接失败，不会留下半成品订单。</li>
+ *   <li><b>越权校验</b>：订单详情、取消订单、更新进度都在服务层校验订单归属，
+ *       不信任客户端传入的任何ID。</li>
+ *   <li><b>状态联动</b>：订单完成时把关联固废置为「已处置(3)」；订单取消时把固废恢复为
+ *       「待处置(1)」，使其回到市场等待被再次接单。</li>
+ * </ul>
+ * <p>
+ * <b>注意</b>：方法体内直接出现的 1 / 2 / 3 是固废状态码（对应 {@link WasteStatusEnum}：
+ * 1待处置、2处置中、3已处置），订单状态码则统一使用 {@link OrderStatusEnum}，
+ * 修改时不要漏改其中一处。
+ * <p>
+ * <b>注意</b>：{@link #updateProgress} 只做归属校验，<b>不校验状态流转顺序</b>，
+ * 前端可以提交任意状态码，接口层也没有兜底。
  */
 @Slf4j
 @Service
@@ -64,6 +85,13 @@ public class DisposalServiceImpl implements DisposalService {
      *   <li>idx_publish_time：按发布时间倒序排列</li>
      * </ul>
      * 关键词搜索同时匹配固废名称和产生企业名称。
+     *
+     * <p>
+     * 注意：查询条件中的 minQuantity / maxQuantity（数量区间）目前未参与过滤，传入不会生效；
+     * 分页参数由 Controller 用 PageUtils 归一化后传入，本方法不再做二次校验。
+     * <p>
+     * 注意：分类、关键词、城市三个条件都可能先查一次企业/分类表再回查固废，
+     * 因此筛选维度越多，往返数据库的次数越多 —— 这是「按条件取ID再 IN 查询」的固有代价。
      *
      * @param query 市场查询条件，包含分页参数和多维筛选
      * @return 分页结果，WasteDetailVO包含固废信息及关联企业信息
@@ -201,7 +229,9 @@ public class DisposalServiceImpl implements DisposalService {
         DisposalOrder order = new DisposalOrder();
         order.setOrderNo(OrderNoGenerator.generate());
         order.setWasteId(dto.getWasteId());
+        // 产废方取自固废记录本身，而不是客户端传参，避免伪造交易对手
         order.setProducerId(wasteInfo.getProducerId());
+        // 处置方使用换算后的企业ID（JWT 里只有 userId，不能直接落库）
         order.setDisposerId(disposer.getId());
         order.setPlanContent(dto.getPlanContent());
         order.setDisposalMethod(dto.getDisposalMethod());
@@ -220,6 +250,9 @@ public class DisposalServiceImpl implements DisposalService {
      * <p>
      * 先通过userId查询处置企业ID，再按企业ID查询订单。
      * 支持按订单状态筛选，按创建时间倒序排列。
+     * <p>
+     * 注意：形参名虽是 disposerId，语义其实是<b>用户ID</b>；若该用户尚未完善处置企业信息，
+     * 本方法返回空分页结果而不是抛异常，前端会表现为「暂无订单」。
      *
      * @param disposerId 处置企业用户ID
      * @param status     订单状态筛选（可选）
@@ -287,9 +320,16 @@ public class DisposalServiceImpl implements DisposalService {
      * <p>
      * 查询订单并填充关联的固废名称、双方企业名称和状态描述。
      *
+     * <p>
+     * 注意：归属校验由 {@link #isOrderParticipant} 完成，产废方与处置方都放行；
+     * 它比对的是订单表中的<b>企业ID</b>，所以必须先把 userId 换算成企业ID，
+     * 直接拿 userId 与订单字段比较会永远不相等（这也是最容易被误判为「没数据」的地方）。
+     *
      * @param orderId 订单ID
+     * @param currentUserId 当前登录用户ID（来自 JWT），为 null 时一律判为无权限
      * @return 订单详情VO
      * @throws BusinessException 如果订单不存在
+     * @throws BusinessException 如果当前用户既非产废方也非处置方（403）
      */
     @Override
     public DisposalOrderVO getOrderDetail(Long orderId, Long currentUserId) {
@@ -333,6 +373,12 @@ public class DisposalServiceImpl implements DisposalService {
      * 处置企业更新订单状态，流程：待确认→已确认→运输中→处置中→已完成。
      * 验证操作权限（订单必须属于当前处置企业）。
      * 当状态更新为「已完成」时自动将关联固废状态更新为「已处置」。
+     * <p>
+     * 注意：本方法<b>只校验归属，不校验状态机</b> —— 传任意状态码（跳过中间状态、甚至回退）都会被直接落库；
+     * 约定由前端按 2→3→4→5 的顺序提交，服务端不做兜底。
+     * <p>
+     * 注意：状态为「已完成(5)」时还会写 completeTime 并联动固废表，属于本方法的副作用，
+     * 两处更新在同一个事务内，任一失败一起回滚。
      *
      * @param orderId 订单ID
      * @param status  新状态码
@@ -352,12 +398,15 @@ public class DisposalServiceImpl implements DisposalService {
         if (disposer == null || !disposer.getId().equals(order.getDisposerId())) {
             throw new BusinessException("无权操作此订单");
         }
+        // 直接覆盖状态：这里没有「当前状态 → 目标状态」的合法性校验，
+        // 传 6（已取消）或不存在的状态码同样会被写入，需由调用方保证顺序
         order.setStatus(status);
         if (status == OrderStatusEnum.COMPLETED.getCode()) {
             order.setCompleteTime(LocalDateTime.now());
             // 更新固废状态为已处置
             WasteInfo wasteInfo = wasteInfoMapper.selectById(order.getWasteId());
             if (wasteInfo != null) {
+                // 3 = 已处置，对应 WasteStatusEnum.COMPLETED
                 wasteInfo.setStatus(3);
                 wasteInfoMapper.updateById(wasteInfo);
             }
@@ -369,6 +418,13 @@ public class DisposalServiceImpl implements DisposalService {
      * 产生企业确认处置方案
      * <p>
      * 校验产生企业身份和订单状态（必须为「待确认」），确认后状态变为「已确认」。
+     * <p>
+     * 注意：{@code producerId} 是<b>产生企业ID</b>（不是用户ID），由 Controller 从 JWT 解析后传入。
+     * <p>
+     * 注意：「订单不存在」与「订单不属于当前企业」被合并为同一条提示，
+     * 避免通过报错差异探测他人订单是否存在（订单ID枚举）。
+     * <p>
+     * 注意：确认后订单进入「已确认(2)」，从此不可再取消 —— 取消只在「待确认」状态开放。
      *
      * @param orderId    订单ID
      * @param producerId 产生企业ID（权限校验）
@@ -393,6 +449,13 @@ public class DisposalServiceImpl implements DisposalService {
      * <p>
      * 将订单状态设为「已完成」，记录完成时间、评分和评价。
      * 同时更新关联固废状态为「已处置」。
+     * <p>
+     * 注意：{@code producerId} 是<b>产生企业ID</b>（不是用户ID），由 Controller 从 JWT 解析后传入。
+     * <p>
+     * 注意：本方法只校验归属，<b>不校验订单当前状态</b> —— 处于任意状态（含已取消）的订单
+     * 都能被直接置为「已完成」，需要状态约束时得自行补充。
+     * <p>
+     * 注意：{@code rating} 会被原样落库，没有做 1-5 的范围校验。
      *
      * @param orderId    订单ID
      * @param producerId 产生企业ID（权限校验）
@@ -414,8 +477,10 @@ public class DisposalServiceImpl implements DisposalService {
         orderMapper.updateById(order);
 
         // 更新固废状态
+        // 与 updateProgress 在「已完成」时的联动保持一致：处置完成后固废不再回到市场
         WasteInfo wasteInfo = wasteInfoMapper.selectById(order.getWasteId());
         if (wasteInfo != null) {
+            // 3 = 已处置，对应 WasteStatusEnum.COMPLETED
             wasteInfo.setStatus(3);
             wasteInfoMapper.updateById(wasteInfo);
         }
@@ -425,10 +490,14 @@ public class DisposalServiceImpl implements DisposalService {
      * 取消订单
      * <p>
      * 仅「待确认」状态的订单可以取消。取消后恢复关联固废状态为「待处置」。
+     * <p>
+     * 注意：本方法只校验<b>处置方</b>归属，产废方调用会被判为无权操作；
+     * 校验顺序是「先归属、后状态」，因此操作他人订单统一返回 403，不会泄露该订单的当前状态。
      *
      * @param orderId 订单ID
      * @param userId  操作人用户ID（权限校验）
      * @throws BusinessException 如果订单不存在或状态不可取消
+     * @throws BusinessException 如果当前用户不是该订单的处置方（403）
      */
     @Override
     @Transactional
@@ -451,8 +520,11 @@ public class DisposalServiceImpl implements DisposalService {
         orderMapper.updateById(order);
 
         // 恢复固废状态为待处置
+        // 让固废重新回到市场供其他处置企业接单 —— 这也是接单必须先原子抢占的原因：
+        // 抢占一旦成功，固废就被置为「处置中」，只有在这里显式恢复才不会被永久锁死
         WasteInfo wasteInfo = wasteInfoMapper.selectById(order.getWasteId());
         if (wasteInfo != null) {
+            // 1 = 待处置，对应 WasteStatusEnum.PUBLISHED
             wasteInfo.setStatus(1);
             wasteInfoMapper.updateById(wasteInfo);
         }

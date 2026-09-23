@@ -24,6 +24,19 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>
  * 与处置企业服务不同，当前版本产生企业未使用 Redis 缓存，
  * 每次查询直接从 MySQL 读取。
+ * <p>
+ * <b>关键约定（两个 ID 不能混用）</b>：
+ * <ul>
+ *   <li>{@link ProducerEnterprise#getUserId()} 是<b>用户ID</b>，来自 JWT，是"谁的资料"的定位条件；</li>
+ *   <li>{@link ProducerEnterprise#getId()} 是<b>企业ID</b>，是其他业务表（固废、订单）引用的外键值。</li>
+ *   <li>本类中按 userId 查询用于"查自己"，按 id 查询用于"看别人"，两者都出现，切勿互换。</li>
+ * </ul>
+ * <p>
+ * <b>审核状态约定</b>：0-待审 / 1-已通过 / 2-已驳回；本类只负责把状态<b>重置为 0</b>，
+ * 通过/驳回由管理端 {@code AdminEnterpriseController} 写入。
+ * <p>
+ * <b>注意</b>：本实现<b>无缓存</b>，因此不存在"改了资料但页面还是旧数据"的问题；
+ * 也正因为无缓存，{@code getCurrentEnterprise} 在资料未完善时会直接抛异常而不是返回 null。
  */
 @Service
 @RequiredArgsConstructor
@@ -36,16 +49,25 @@ public class ProducerEnterpriseServiceImpl implements ProducerEnterpriseService 
      * <p>
      * 通过 LambdaQueryWrapper 构建查询条件，根据 userId 查询关联的产生企业记录。
      * 如果用户尚未完善企业信息，抛出异常通知前端引导用户完善。
+     * <p>
+     * 注意：入参是 <b>用户ID</b>（JWT 身份）而不是企业ID；若误传企业ID，
+     * 查询条件会变成"user_id = 某个企业主键"，结果通常是查不到数据并抛出"企业信息未完善"，
+     * 这种"提示与实际原因不符"的现象很容易被误判为数据丢失。
      *
      * @param userId 用户ID
+     *                —— 由 Controller 从 JWT 取（{@code CurrentUserUtil.getUserId()}），不可为 null
      * @return 产生企业信息（包含基本信息、行业类型等）
+     *         —— 非 null
      * @throws BusinessException 当企业信息尚未完善时抛出
+     *         （资料不存在；也可能是 userId 传错）
      */
     @Override
     public ProducerEnterprise getCurrentEnterprise(Long userId) {
+        // 按 user_id 唯一检索"当前账号的企业资料"；selectOne 要求至多一条，脏数据（同账号多条）会抛异常
         ProducerEnterprise enterprise = producerMapper.selectOne(
                 new LambdaQueryWrapper<ProducerEnterprise>().eq(ProducerEnterprise::getUserId, userId));
         if (enterprise == null) {
+            // 未完善资料属于正常的业务分支，用明确的提示引导前端跳转到企业信息填写页
             throw new BusinessException("企业信息未完善，请先完善企业信息");
         }
         return enterprise;
@@ -62,24 +84,36 @@ public class ProducerEnterpriseServiceImpl implements ProducerEnterpriseService 
      * </ol>
      * <p>
      * 使用 @Transactional 确保操作原子性。
+     * <p>
+     * 注意：本方法<b>没有</b>乐观锁/唯一索引保护，同一账号的两个并发首次提交可能各自插入一条记录，
+     * 之后所有 {@code selectOne} 都会因多结果而报错；如需强约束应在表上加 user_id 唯一索引。
+     * <p>
+     * 注意：{@code copyProperties} 不做"忽略 null"，DTO 中未提交的可选字段会把库中原值覆盖为 null。
      *
      * @param userId 用户ID
+     *                —— 不可为 null：用于决定新增还是更新，并在新增时写入实体
      * @param dto    企业信息 DTO
+     *                —— 由 {@code @Valid} 保证必填项非空，不可为 null
      */
     @Override
     @Transactional
     public void updateEnterprise(Long userId, ProducerEnterpriseDTO dto) {
+        // 先按用户ID定位已有资料，实现"新增/更新合一"：有则改、无则建
         ProducerEnterprise enterprise = producerMapper.selectOne(
                 new LambdaQueryWrapper<ProducerEnterprise>().eq(ProducerEnterprise::getUserId, userId));
         if (enterprise == null) {
             // 首次完善企业信息——创建新记录
             enterprise = new ProducerEnterprise();
+            // 归属由服务端写入，绝不从 DTO 取（DTO 中刻意没有 userId），避免伪造企业归属
             enterprise.setUserId(userId);
             BeanUtil.copyProperties(dto, enterprise);
             enterprise.setAuditStatus(0); // 新企业设为待审核
+            // createTime/updateTime/createdBy 由 MyBatis-Plus 的 MetaObjectHandler 自动填充，此处无需手工赋值
             producerMapper.insert(enterprise);
         } else {
             // 更新已有企业信息——跳过 id/userId/createTime 避免覆盖关键字段
+            // id 被覆盖会把数据写到别的行；userId 被覆盖等于把企业"过户"给他人；
+            // createTime 被覆盖会让注册时间失去审计意义，三者都必须排除
             BeanUtil.copyProperties(dto, enterprise, "id", "userId", "createTime");
             enterprise.setAuditStatus(0); // 修改后需重新审核
             producerMapper.updateById(enterprise);
@@ -90,13 +124,19 @@ public class ProducerEnterpriseServiceImpl implements ProducerEnterpriseService 
      * 根据ID查询企业公开信息
      * <p>
      * 适用于其他用户查看产生企业的基本信息和行业类型。
+     * <p>
+     * 注意：入参是 <b>企业ID</b>（实体主键），不是用户ID；本方法<b>不做归属校验</b>，
+     * 属于"公开信息"语义 —— 任何已登录用户都能查询任意企业的资料（含联系人电话）。
      *
      * @param id 企业ID
+     *           —— t_producer_enterprise 主键，不可为 null
      * @return 产生企业信息
+     *         —— 非 null
      * @throws BusinessException 当企业不存在时抛出
      */
     @Override
     public ProducerEnterprise getEnterpriseById(Long id) {
+        // selectById 由 MyBatis-Plus 自动追加逻辑删除条件 deleted = 0，已删除的企业按"不存在"处理
         ProducerEnterprise enterprise = producerMapper.selectById(id);
         if (enterprise == null) {
             throw new BusinessException("企业不存在");

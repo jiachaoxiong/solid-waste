@@ -32,20 +32,67 @@ import java.util.stream.Stream;
  * </ol>
  * <p>
  * 使用 @Service 注解将其注册为 Spring Bean，通过 @RequiredArgsConstructor 实现构造器注入。
+ * <p>
+ * <b>关键设计与约定</b>
+ * <ul>
+ *   <li><b>无状态、可并发</b>：本类不持有任何可变实例字段，三个依赖都是单例 Bean，
+ *       因此可以被多个请求线程同时调用；对话上下文（历史消息）<b>不在内存中保留</b>，
+ *       进程重启不影响后续对话。</li>
+ *   <li><b>没有多轮记忆</b>：{@code sessionId} 只是落库时的分组标识，
+ *       既没有 ChatMemory advisor，也没有把历史问答回填进提示词，
+ *       因此每一轮提问都是<b>独立的一次 RAG</b>，"那它呢？"这类指代性问题无法被理解。</li>
+ *   <li><b>检索范围由向量元数据决定</b>：{@code kb_id} 能作为过滤条件，
+ *       是因为它已在 {@code AiConfig#vectorStore} 中注册为 numeric 元数据字段；
+ *       引用来源能显示出文件名，也是因为 {@code filename} 被注册为 tag 字段。
+ *       <b>改动向量元数据的注册处必须同步检查本类</b>。</li>
+ *   <li><b>不在事务中</b>：RAG 主流程包含外部付费 API 调用，无法也不应纳入数据库事务；
+ *       落库失败不会回滚已生成的回答（回答照样返回给用户，只是没有留痕）。</li>
+ * </ul>
+ * <p>
+ * <b>使用时注意</b>：本类每次调用都会产生<b>真实费用</b>（一次 Embedding + 一次对话生成），
+ * 因此调用方必须限流（由 {@code AiController} 按 IP 承担），本类自身不做任何频控。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
 
-    /** ChatClient 由 AiConfig 预配置，已包含 QuestionAnswerAdvisor 默认 advisor */
+    /**
+     * ChatClient 由 AiConfig 预配置，已包含 QuestionAnswerAdvisor 默认 advisor
+     * <p>
+     * 通过 Lombok {@code @RequiredArgsConstructor} 生成的构造器注入（唯一的构造器，
+     * Spring 4.3+ 无需再加 {@code @Autowired}）。因为默认 advisor 已经绑定，
+     * 本类调用时<b>不需要、也不应该</b>再手工去操作 VectorStore ——
+     * 检索由 advisor 在 {@code call()} 内部完成。
+     */
     private final ChatClient chatClient;
-    /** AI 对话记录的 MyBatis-Plus Mapper */
+    /**
+     * AI 对话记录的 MyBatis-Plus Mapper
+     * <p>
+     * 同样由构造器注入。落库失败会抛出运行时异常并中断本次对话的返回，
+     * 但此时 LLM 已经生成完毕（费用已产生），属于「花了钱但没留痕」的窗口。
+     */
     private final AiConversationMapper conversationMapper;
-    /** Jackson 序列化工具，用于将引用来源转为 JSON 存储 */
+    /**
+     * Jackson 序列化工具，用于将引用来源转为 JSON 存储
+     * <p>
+     * 由 Spring Boot 自动配置提供的单例 {@code ObjectMapper} 注入。
+     * 注意它的全局配置（如时间格式、未知字段策略）会同时影响 Web 层的 JSON 输出，
+     * 因此不要为了本类的序列化需求去改全局 ObjectMapper 配置。
+     */
     private final ObjectMapper objectMapper;
 
-    /** 固废管理领域专用系统提示词（注入到每次 LLM 调用的 system message 中） */
+    /**
+     * 固废管理领域专用系统提示词（注入到每次 LLM 调用的 system message 中）
+     * <p>
+     * 用 Java 文本块书写，保留换行与缩进，便于直接对照修改。
+     * 它的作用是<b>限定回答领域与语气</b>，并显式要求"优先引用知识库内容、超出范围要如实告知"，
+     * 这是抑制模型幻觉的主要手段（属于提示词层面的软约束，不是硬校验）。
+     * <p>
+     * 注意：该常量与 {@code AiConfig#chatClient} 中的 {@code QuestionAnswerAdvisor} 是两个独立的
+     * 提示词来源 —— advisor 会把检索到的片段拼进<b>用户消息</b>，而本提示词是<b>系统消息</b>，
+     * 两者叠加后才会送给模型。因此调整回答风格改这里，调整检索行为要改 advisor。
+     */
     private static final String SYSTEM_PROMPT = """
             你是京津冀固废综合管理平台的 AI 智能助手，专门解答固体废物管理相关问题。
             你的知识范围包括：
@@ -63,10 +110,35 @@ public class ChatServiceImpl implements ChatService {
      * <p>
      * 完整流程：问题输入 → 构建过滤条件 → QuestionAnswerAdvisor 自动检索 →
      * LLM 生成回答 → 提取引用来源 → 保存对话记录 → 返回结果
+     * <p>
+     * 注意：本方法<b>同步阻塞</b>，一次调用至少要等待一次 Embedding 和一次对话生成，
+     * 耗时通常在秒级，调用方需要准备足够的超时时间。
+     * <p>
+     * 注意：落库（{@code conversationMapper.insert}）<b>没有做异常兜底</b> ——
+     * 数据库写入失败会抛出运行时异常，导致用户拿不到已经生成好的回答（而费用已经产生）；
+     * 只有引用来源的 JSON 序列化做了降级处理。
+     * <p>
+     * 注意：回答使用的模型名 {@code deepseek-v4-flash} 在本方法内<b>硬编码</b>，
+     * 与 yml 中的模型配置各自独立，换模型时两处都要改，否则对话记录里的模型名会失真。
      *
      * @param userId  用户ID（未登录为0）
+     *                <p>
+     *                取值范围：{@code >= 0}，仅用于对话记录留痕，<b>不参与检索与权限判断</b>；
+     *                允许为 null（会原样落库，是否报错取决于数据库列约束）。
      * @param request 聊天请求（包含问题、会话ID、可选的知识库范围限制）
+     *                <p>
+     *                不可为 null，否则第 2 行取 {@code getQuestion()} 时即抛
+     *                {@link NullPointerException}；{@code question} 为 null 时不会报错，
+     *                而是把 null 当作问题发给模型，结果不可预期。
+     *                {@code sessionId} 由调用方保证非空（Controller 已做 UUID 兜底）。
      * @return 包含 AI 回答和引用来源的响应对象
+     *         <p>
+     *         非 null；{@code sources} 恒为列表（可能为空），{@code answer} 来自模型首个结果，
+     *         {@code sessionId} 与请求中的一致。
+     * @throws NullPointerException 当请求体为 null，或模型未返回任何 Generation
+     *         （{@code response.getResult()} 为 null 后仍继续调用 {@code getOutput()}）时抛出
+     * @throws RuntimeException 底层 LLM 调用失败（超时、鉴权失败、限流）或对话记录落库失败时，
+     *         由 Spring AI / MyBatis 原样抛出，本方法不做捕获与包装
      */
     @Override
     public ChatResponseVO chat(Long userId, ChatRequestDTO request) {
@@ -74,15 +146,20 @@ public class ChatServiceImpl implements ChatService {
 
         // 1. 构建检索过滤条件（可选知识库范围限制）
         // 如果指定了 kbId > 0，则仅在对应知识库中检索；否则在整个向量库中检索
+        // kbId 是 Long 类型，拼接进表达式不存在注入风险；kb_id 在向量索引中注册为
+        // numeric 字段，因此必须写成 "kb_id == 1" 这种不加引号的数值形式才会命中
         final String filterExpr = (request.getKbId() != null && request.getKbId() > 0)
                 ? "kb_id == " + request.getKbId()
                 : null;
 
         // 2. 调用 ChatClient，QuestionAnswerAdvisor 自动完成 RAG 全流程：
         //    问题向量化 → 向量库检索 Top-K → 上下文增强 → LLM 生成
+        //    分成两个分支只是因为"带过滤"与"不带过滤"的传参方式不同：
+        //    过滤条件通过 advisors 的 param 传入，advisor 内部再解析成向量库的过滤表达式
         ChatResponse response;
         if (filterExpr != null) {
             // 带知识库范围过滤的 RAG 调用
+            // FILTER_EXPRESSION 是 QuestionAnswerAdvisor 约定的上下文键名，不可改名
             response = chatClient.prompt()
                     .system(SYSTEM_PROMPT)
                     .user(question)
@@ -91,6 +168,8 @@ public class ChatServiceImpl implements ChatService {
                     .chatResponse();
         } else {
             // 无过滤条件的全局 RAG 调用
+            // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-3，
+            // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文
             response = chatClient.prompt()
                     .system(SYSTEM_PROMPT)
                     .user(question)
@@ -99,12 +178,15 @@ public class ChatServiceImpl implements ChatService {
         }
 
         // 3. 从 ChatResponse 中提取 LLM 生成的回答文本
+        //    getResult() 取第一个 Generation；若模型一个结果都没返回，这里会 NPE
         String answer = response.getResult().getOutput().getText();
 
         // 4. 从元数据中提取知识库引用来源（用于前端展示引用标记）
         List<ChatResponseVO.SourceVO> sources = extractSources(response);
 
         // 5. 保存对话记录到数据库（便于历史查询和分析）
+        //    这是"尽力而为"的留痕：回答已生成且已计费，但落库失败会中断本次返回，
+        //    因此调用方不要假设"拿到回答就一定查得到记录"
         AiConversation conv = new AiConversation();
         conv.setUserId(userId);
         conv.setSessionId(request.getSessionId());
@@ -115,8 +197,10 @@ public class ChatServiceImpl implements ChatService {
             conv.setSources(objectMapper.writeValueAsString(sources));
         } catch (JsonProcessingException e) {
             // 序列化失败时存储空数组，避免整个流程中断
+            // 引用来源只是附加信息，不值得为它丢掉整条对话记录
             conv.setSources("[]");
         }
+        // 硬编码模型名：与 yml 的 spring.ai.openai.chat.options.model 相互独立，改配置不会同步这里
         conv.setModel("deepseek-v4-flash");
         conversationMapper.insert(conv);
 
@@ -134,9 +218,26 @@ public class ChatServiceImpl implements ChatService {
      * Spring AI 的 QuestionAnswerAdvisor 在 RAG 流程中检索到的文档
      * 会存储在 Generation 的 metadata 中，键名为 RETRIEVED_DOCUMENTS。
      * 本方法遍历所有 Generation，提取 Document 的元信息，构建前端可展示的引用条目。
+     * <p>
+     * <b>注意（读取位置与版本相关）</b>：在 Spring AI 1.1.6 中，
+     * {@code QuestionAnswerAdvisor} 实际是通过<b>响应级</b>元数据
+     * （{@code ChatResponse#getMetadata()}，即 {@code ChatResponseMetadata}）回填检索结果的，
+     * 键名为 {@code "qa_retrieved_documents"}；而本方法读取的是<b>每个 Generation 自身</b>的元数据，
+     * 两者并不是同一个容器。若运行时发现引用来源始终为空、且只打印出下面那行 debug 日志，
+     * 排查方向就在这里（可对比 {@code response.getMetadata().get(RETRIEVED_DOCUMENTS)}）。
+     * 此处仅作提示，不改变原有实现。
+     * <p>
+     * <b>注意（元数据取值）</b>：{@code distance} 是 Spring AI 归一化后的距离
+     * （0 表示完全一致，越大越不相似），所以 {@code 1 - distance} 才是相似度；
+     * 元数据中的其他字段（如 {@code kb_id}）读出来都是<b>字符串</b>，做数值运算前必须自行转换。
      *
      * @param response Spring AI ChatResponse（可能包含多个 Generation）
+     *                 <p>
+     *                 不可为 null；{@code getResults()} 为空列表时返回空结果而不是抛异常。
      * @return 引用来源列表，每个条目包含文件名、文本片段、相似度
+     *         <p>
+     *         恒为非 null 的列表：未检索到文档、元数据中不含检索结果、
+     *         或检索结果不是 {@code Document} 类型时，都返回<b>空列表</b>。
      */
     @SuppressWarnings("unchecked")
     private List<ChatResponseVO.SourceVO> extractSources(ChatResponse response) {
@@ -146,25 +247,32 @@ public class ChatServiceImpl implements ChatService {
                     Object docsObj = gen.getMetadata().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
                     if (docsObj instanceof List<?> docs) {
                         // 过滤出 Document 类型的对象，转为 Stream<Document>
+                        // 用 instanceof 过滤而非直接强转，避免框架更换实现后抛 ClassCastException
                         return docs.stream()
                                 .filter(d -> d instanceof Document)
                                 .map(d -> (Document) d);
                     }
                     // 降级：未找到检索文档时打印 metadata 用于排查
+                    // 用 debug 而非 warn：知识库无命中属于正常业务场景，不应该刷错误日志
                     log.debug("RAG metadata: {}", gen.getMetadata());
                     return Stream.empty();
                 })
                 .map(doc -> {
                     // 从文档元数据中提取文件名
+                    // filename 能出现在这里的前提，是它已在 AiConfig#vectorStore 中注册为 tag 元数据字段；
+                    // 取不到时用占位文案兜底，避免前端展示 null
                     Map<String, Object> meta = doc.getMetadata();
                     String filename = (String) meta.getOrDefault("filename", "未知文件");
                     // 从 distance 字段计算相似度（distance 越小越相似，转为 0~1 之间的相似度值）
+                    // distance 已被 Spring AI 归一化到 0~1，因此 1-distance 恰好也落在 0~1；
+                    // 取不到（非 Number）时保持 0.0 —— 此时 0.0 表示"没拿到分数"，不是"不相关"
                     double sim = 0.0;
                     Object simObj = meta.get("distance");
                     if (simObj instanceof Number) {
                         sim = 1.0 - ((Number) simObj).doubleValue();
                     }
                     // 截取文档片段前100字用于前端预览
+                    // 只做展示裁剪，向量库中的原始内容不变；片段为 null 时保持 null 交给前端兜底
                     String snippet = doc.getText();
                     if (snippet != null && snippet.length() > 100) {
                         snippet = snippet.substring(0, 100) + "...";

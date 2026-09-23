@@ -32,6 +32,25 @@ import java.util.concurrent.TimeUnit;
  * - Key格式: route:{起点lng}:{起点lat}:{终点lng}:{终点lat}
  * - TTL: 24小时
  * - 命中缓存直接返回，未命中则计算后写入Redis
+ * <p>
+ * 计算口径与成本假设（与 {@code GeoUtil} 保持一致，改参数需两处同步）：
+ * <ul>
+ *   <li><b>距离</b>：Haversine 半正矢公式算出的球面直线距离，地球半径取 6371km，坐标为 WGS-84；
+ *       它<b>不是</b>道路实际里程，不含绕行系数，通常偏小。</li>
+ *   <li><b>时间</b>：距离 ÷ 60km/h（平均时速，未考虑装卸与拥堵）。</li>
+ *   <li><b>成本</b>：距离 × {@link #COST_PER_KM}（8 元/公里，常量在本类中）。</li>
+ *   <li>对外输出的三个数值统一四舍五入保留 2 位小数。</li>
+ * </ul>
+ * <p>
+ * <b>使用时注意</b>
+ * <ol>
+ *   <li>缓存 Key 由坐标 {@code BigDecimal} 的字面量拼接而成，同一地点若小数位数不同
+ *       （116.40 与 116.4000）会生成两条缓存键，导致缓存形同未命中、重复落库。</li>
+ *   <li>只有缓存未命中的那一次请求会写 {@code t_transport_route}，
+ *       该表记录的是「计算流水」，行数小于接口调用次数属正常现象。</li>
+ *   <li>{@link #calculateRouteByOrder(Long)} 内部自行拼装查询参数，绕过了 Bean Validation，
+ *       订单关联的固废或处置企业缺坐标时会抛空指针。</li>
+ * </ol>
  */
 @Slf4j
 @Service
@@ -61,36 +80,55 @@ public class RouteServiceImpl implements RouteService {
      *   <li>持久化路线数据到MySQL</li>
      *   <li>写入Redis缓存（TTL=24小时）</li>
      * </ol>
+     * <p>
+     * <b>注意</b>
+     * <ul>
+     *   <li>缓存 Key 直接使用 {@code BigDecimal} 的字符串形式，坐标小数位数不同即视为不同路线；
+     *       坐标任一为 null 时，{@code null} 会被拼进 Key，随后在公式计算处抛空指针。</li>
+     *   <li>命中缓存时<b>不会</b>写 {@code t_transport_route}，因此该表的行数少于调用次数。</li>
+     *   <li>本方法未加 {@code @Transactional}：先落库再写 Redis，若 Redis 写入失败，
+     *       已插入的路线记录不会回滚，会出现「库里有、缓存没有」的状态。</li>
+     * </ul>
      *
      * @param query 路线查询参数，包含起终点经纬度
      * @return 路线结果，含距离(km)、预估时间(h)、预估成本(元)、是否来自缓存
+     * @throws NullPointerException 起终点任一坐标为 null
      */
     @Override
     public RouteResultVO calculateRoute(RouteQueryDTO query) {
         // 1. 构建Redis缓存Key：route:{lng}:{lat}:{lng}:{lat}
+        //    注意：这里用的是 BigDecimal 的 toString 结果，小数位数（scale）会参与拼串，
+        //    116.40 与 116.4000 会生成两个不同的 Key —— 调用方需保持坐标精度一致，否则缓存命中率下降。
         String cacheKey = String.format("%s%s:%s:%s:%s",
                 ROUTE_KEY_PREFIX,
                 query.getOriginLng(), query.getOriginLat(),
                 query.getDestLng(), query.getDestLat());
 
         // 2. ★ 优先查询Redis缓存
+        //    缓存中存的是上次计算结果序列化后的 JSON；命中即可省掉距离计算与一次数据库插入
         String cached = redisTemplate.opsForValue().get(cacheKey);
         if (cached != null) {
             log.info("运输路线命中Redis缓存: {}", cacheKey);
+            // 反序列化后强制把 fromCache 置为 true —— 缓存里存的这份 JSON 当时写的是 false，
+            // 若不覆盖，前端会误以为这是本次实时计算的结果
             RouteResultVO result = JSONUtil.toBean(cached, RouteResultVO.class);
             result.setFromCache(true);
             return result;
         }
 
         // 3. 缓存未命中，使用Haversine公式计算距离
+        //    得到的是两点间的球面直线距离，不含道路绕行系数，仅用于成本量级预估
         log.info("运输路线缓存未命中，开始计算: {}", cacheKey);
         double distanceKm = GeoUtil.calculateDistance(
                 query.getOriginLng().doubleValue(), query.getOriginLat().doubleValue(),
                 query.getDestLng().doubleValue(), query.getDestLat().doubleValue());
+        // 时间按平均时速 60km/h 估算（未计入装卸、排队与拥堵时间）
         double estimatedHours = GeoUtil.estimateTime(distanceKm, 60);
+        // 成本按 8 元/公里 估算，单价取自本类常量，便于后续统一调价
         double estimatedCost = GeoUtil.estimateCost(distanceKm, COST_PER_KM);
 
         // 4. 构建结果
+        //    三个数值统一保留 2 位小数，避免 123.45678901 这类浮点尾数直接暴露给前端
         RouteResultVO result = new RouteResultVO();
         result.setDistanceKm(round(distanceKm, 2));
         result.setEstimatedHours(round(estimatedHours, 2));
@@ -98,7 +136,10 @@ public class RouteServiceImpl implements RouteService {
         result.setFromCache(false);
 
         // 5. 将路线数据持久化到MySQL
+        //    只有「缓存未命中」这一次请求会落库：t_transport_route 记录的是真实发生过的计算，
+        //    命中缓存的请求不再写重复记录，避免同一路线被反复插入
         TransportRoute route = new TransportRoute();
+        // 地址为空时用「起点(经度,纬度)」兜底，保证该列非空、前端列表可直接展示
         route.setOriginAddr(query.getOriginAddr() != null ? query.getOriginAddr() :
                 String.format("起点(%.4f,%.4f)", query.getOriginLng(), query.getOriginLat()));
         route.setOriginLng(query.getOriginLng());
@@ -109,10 +150,14 @@ public class RouteServiceImpl implements RouteService {
         route.setDestLat(query.getDestLat());
         route.setDistanceKm(BigDecimal.valueOf(round(distanceKm, 2)));
         route.setEstimatedHours(BigDecimal.valueOf(round(estimatedHours, 2)));
+        // 明细列冗余保存一份完整结果 JSON，便于事后溯源「当时的距离/成本是怎么算出来的」
         route.setRouteDetail(JSONUtil.toJsonStr(result));
+        // 插入时 createTime/updateTime/createdBy 等字段由 MetaObjectHandler 自动填充
         routeMapper.insert(route);
 
         // 6. ★ 写入Redis缓存（TTL 24小时）
+        //    TTL 到期后自动失效，避免坐标口径或成本单价调整后长期返回旧数据
+        //    注意：本方法没有事务，此处若 Redis 写入失败，上面已插入的记录不会回滚
         redisTemplate.opsForValue().set(cacheKey, JSONUtil.toJsonStr(result),
                 ROUTE_CACHE_TTL_HOURS, TimeUnit.HOURS);
         log.info("运输路线已写入Redis缓存: {}", cacheKey);
@@ -129,38 +174,56 @@ public class RouteServiceImpl implements RouteService {
      *   <li>终点：处置企业地址的经纬度坐标</li>
      * </ul>
      * 计算完成后将路线信息（距离、成本）回填到订单记录中。
+     * <p>
+     * <b>注意</b>：
+     * <ul>
+     *   <li>本方法是内部直接 {@code new RouteQueryDTO()}，<b>不会</b>触发 Bean Validation；
+     *       固废或处置企业缺少经纬度时，对应字段保持 null，最终在公式计算处抛空指针。</li>
+     *   <li>回填使用 {@code updateById} 整体更新订单，会一并刷新订单的 {@code updateTime}
+     *       与 {@code updatedBy} 审计字段，属于预期行为。</li>
+     *   <li>订单不存在时抛的是 {@link RuntimeException}，会被全局异常处理器统一转成 500，
+     *       调用方无法据此区分「订单不存在」与「系统故障」。</li>
+     * </ul>
      *
      * @param orderId 处置订单ID
      * @return 路线计算结果
      * @throws RuntimeException 如果订单不存在
+     * @throws NullPointerException 订单关联的固废或处置企业未维护经纬度坐标
      */
     @Override
     public RouteResultVO calculateRouteByOrder(Long orderId) {
+        // 订单是起终点坐标的唯一来源，不存在则无法继续
         DisposalOrder order = orderMapper.selectById(orderId);
         if (order == null) {
             throw new RuntimeException("订单不存在");
         }
 
         // 获取固废存放位置
+        // 该坐标即路线起点，用于计算运输距离
         WasteInfo waste = wasteInfoMapper.selectById(order.getWasteId());
         // 获取处置企业位置
+        // 该坐标即路线终点
         DisposerEnterprise disposer = disposerMapper.selectById(order.getDisposerId());
 
         RouteQueryDTO query = new RouteQueryDTO();
+        // 起点：固废的存放坐标；坐标任一为空则保持 null（后续会触发空指针）
         if (waste != null && waste.getLongitude() != null && waste.getLatitude() != null) {
             query.setOriginLng(waste.getLongitude());
             query.setOriginLat(waste.getLatitude());
             query.setOriginAddr(waste.getStorageAddress());
         }
+        // 终点：处置企业的地址坐标；同样要求经纬度齐全
         if (disposer != null && disposer.getLongitude() != null && disposer.getLatitude() != null) {
             query.setDestLng(disposer.getLongitude());
             query.setDestLat(disposer.getLatitude());
             query.setDestAddr(disposer.getAddress());
         }
 
+        // 复用统一的路线计算方法：这里同样会走 Redis 缓存优先的逻辑
         RouteResultVO result = calculateRoute(query);
 
         // 回填订单的运输信息
+        // 结果 JSON 连同两个冗余汇总字段一起写回订单，使订单列表页无需再关联运输表即可展示运费
         order.setTransportRoute(JSONUtil.toJsonStr(result));
         order.setEstimatedDistance(BigDecimal.valueOf(result.getDistanceKm()));
         order.setEstimatedCost(BigDecimal.valueOf(result.getEstimatedCost()));
@@ -169,6 +232,18 @@ public class RouteServiceImpl implements RouteService {
         return result;
     }
 
+    /**
+     * 按指定小数位数对 double 做四舍五入。
+     * <p>
+     * 内部借助 {@link BigDecimal} 而不是 {@code Math.round(value * 100) / 100.0}，
+     * 是为了规避二进制浮点误差 —— 后者会把 1.005 这类值舍成 1.00。
+     *
+     * @param value  待处理的数值，允许为负数
+     * @param places 保留的小数位数，正常调用为 2（传负数不会抛异常，而是按十位/百位取整）
+     * @return 四舍五入后的数值；返回类型仍是 double，调用方若需精确比较请改用 BigDecimal
+     * @throws NumberFormatException 当 value 为 NaN 或无穷大 —— {@link BigDecimal#valueOf(double)}
+     *         无法表示这两个特殊值
+     */
     private double round(double value, int places) {
         return BigDecimal.valueOf(value).setScale(places, RoundingMode.HALF_UP).doubleValue();
     }

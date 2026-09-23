@@ -10,6 +10,33 @@ import java.time.LocalDateTime;
 
 /**
  * 处置订单实体 —— 固废处置业务核心数据
+ * <p>
+ * 对应表 {@code t_disposal_order}。
+ * <p>
+ * <b>职责</b>：记录一次「处置企业接单」的完整契约：由谁产废、由谁处置、处置方式与方案内容、
+ * 报价与约定处置量、运输路线与成本、当前流转状态，以及完成后的评价信息。
+ * 一条订单 = 一个固废信息 + 一个处置方案。
+ * <p>
+ * <b>关键设计 / 约定</b>：
+ * <ul>
+ *   <li><b>状态流转</b>：{@code status} 取值见 {@link com.solidwaste.common.enums.OrderStatusEnum}，
+ *       正常链路为 1待确认 → 2已确认 → 3运输中 → 4处置中 → 5已完成，异常分支为 6已取消。
+ *       状态由 Service 层写入，实体本身不做流转校验。</li>
+ *   <li><b>两侧存企业ID</b>：{@code producerId} / {@code disposerId} 都是<b>企业ID</b>（对应
+ *       {@code t_producer_enterprise.id} / {@code t_disposer_enterprise.id}），
+ *       <b>不是</b> JWT 里的用户ID。Service 层比较权限时必须先做 userId → 企业ID 的转换。</li>
+ *   <li>{@code orderNo} 是业务侧唯一编号（SW + 时间戳 + 随机数），由
+ *       {@link com.solidwaste.common.util.OrderNoGenerator} 生成，用于对外展示与排查，不参与主键。</li>
+ *   <li>继承 {@link com.solidwaste.common.BaseEntity}，因此天然带有 id、createTime、updateTime、
+ *       createdBy、updatedBy、deleted 六个公共字段；审计字段由
+ *       {@link com.solidwaste.common.handler.AuditMetaObjectHandler} 自动填充。</li>
+ * </ul>
+ * <p>
+ * <b>注意</b>：{@code completeTime} / {@code rating} / {@code remark} 只在订单完成时才有值，
+ * 未完成前为 null；{@code transportRoute} / {@code estimatedDistance} / {@code estimatedCost}
+ * 目前在处置模块的代码路径中并未写入，读取时需按可空处理。
+ *
+ * @author solid-waste
  */
 @Data
 @EqualsAndHashCode(callSuper = true)

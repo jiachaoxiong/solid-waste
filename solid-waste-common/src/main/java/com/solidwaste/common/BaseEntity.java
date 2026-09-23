@@ -22,6 +22,20 @@ import java.time.LocalDateTime;
  * 业务代码无需关心；匿名或系统操作（如注册、定时任务）取不到身份时保持为 null。
  * <p>
  * 实现 Serializable 接口以支持序列化和缓存
+ * <p>
+ * <b>关键约定与易踩坑处</b>
+ * <ul>
+ *   <li>子类<b>必须</b>使用 {@code @EqualsAndHashCode(callSuper = true)}（Lombok 默认只比较子类字段），
+ *       否则两个 id 不同、其余字段相同的对象可能被判为相等，放进 {@code Set} 或做去重时出错。
+ *       本工程各实体现已统一遵循该约定，新增实体时请照抄，不要遗漏 {@code callSuper = true}。</li>
+ *   <li>{@code @Data} 会为实体生成基于<b>全部字段</b>的 {@code toString()}。若在日志中直接打印实体，
+ *       会把所有业务字段（含可能的联系方式）写进日志，敏感场景请只打印 id。</li>
+ *   <li>本类是抽象类且<b>没有无参构造以外的约束</b>，但 MyBatis-Plus 要求实体具备无参构造，
+ *       因此子类不要用 {@code @AllArgsConstructor} 取代默认构造器。</li>
+ *   <li>{@code serialVersionUID} 固定为 1L：一旦改变已缓存对象的字段结构，反序列化会失败，
+ *       引入 Redis 缓存时请确认缓存键带有版本或能容忍反序列化异常。</li>
+ *   <li>逻辑删除只对 MyBatis-Plus 生成的 SQL 生效，手写 SQL 必须自行带上 {@code deleted = 0} 条件。</li>
+ * </ul>
  *
  * @author solid-waste
  */
@@ -32,18 +46,26 @@ public abstract class BaseEntity implements Serializable {
 
     /**
      * 主键ID —— 数据库自增主键
+     * <p>
+     * {@code IdType.AUTO} 表示由数据库自增生成，插入后 MyBatis-Plus 会把
+     * {@code useGeneratedKeys} 回填的 id 写回对象，因此 {@code insert} 之后即可直接取 id。
      */
     @TableId(type = IdType.AUTO)
     private Long id;
 
     /**
      * 创建时间 —— 插入记录时由 MyBatis-Plus 自动填充当前时间
+     * <p>
+     * 填充发生在应用进程内（见 {@code AuditMetaObjectHandler}），因此取的是<b>应用服务器时间</b>；
+     * 多实例部署时请确保各节点时间同步（NTP），否则同一批数据的时间会出现跳变。
      */
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 
     /**
      * 更新时间 —— 插入和更新记录时由 MyBatis-Plus 自动填充当前时间
+     * <p>
+     * 仅在通过 MyBatis-Plus 的 update 方法更新时生效；手写 SQL 不会触发填充。
      */
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
@@ -58,6 +80,9 @@ public abstract class BaseEntity implements Serializable {
 
     /**
      * 最后更新人用户ID —— 插入和更新记录时自动填充当前登录用户
+     * <p>
+     * 与 {@code createdBy} 同源（都取自 JWT 身份），
+     * 注意该字段记录的是<b>最后一次</b>操作人，历史轨迹需依赖独立的操作日志表。
      */
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private Long updatedBy;
@@ -65,6 +90,12 @@ public abstract class BaseEntity implements Serializable {
     /**
      * 逻辑删除标识 —— 0-未删除，1-已删除
      * MyBatis-Plus 会自动将删除操作转换为更新此字段
+     * <p>
+     * 使用 {@code Integer} 而非基本类型 {@code int}：仅在 ORM 需要写入时赋值，
+     * 查询未显式指定该列时保持 null，避免装箱造成的全表写入。
+     * <p>
+     * 注意：逻辑删除后记录仍在表中，唯一索引（如企业统一社会信用代码）会与已删除数据冲突，
+     * 这类字段的唯一约束需在业务层另行校验。
      */
     @TableLogic
     private Integer deleted;

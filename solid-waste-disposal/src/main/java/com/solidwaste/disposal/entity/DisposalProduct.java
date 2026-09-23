@@ -7,6 +7,26 @@ import lombok.EqualsAndHashCode;
 
 /**
  * 再生产品实体 —— 处置企业通过固废资源化利用生产的产品
+ * <p>
+ * 对应表 {@code t_disposal_product}。
+ * <p>
+ * <b>职责</b>：沉淀处置企业的资源化利用成果（砖、骨料、燃料棒等），作为其处置能力的佐证对外展示，
+ * 便于产废企业在挑选处置企业时参考。
+ * <p>
+ * <b>关键设计 / 约定</b>：
+ * <ul>
+ *   <li><b>软删除</b>：删除产品只把 {@code status} 置为 0（下架），记录仍在库中；
+ *       查询列表时固定过滤 {@code status = 1}，因此下架产品对前端不可见但可追溯。</li>
+ *   <li>{@code disposerId} 是<b>处置企业ID</b>而非用户ID，由 Controller 用
+ *       {@code DisposerEnterpriseService#getCurrentEnterprise} 从 JWT 的 userId 解析而来。</li>
+ *   <li>{@code images} 是图片地址的 JSON 数组字符串，不是结构化字段，前端需自行解析。</li>
+ *   <li>继承 {@link com.solidwaste.common.BaseEntity}，id / 时间 / 审计 / 逻辑删除字段自动维护。</li>
+ * </ul>
+ * <p>
+ * <b>注意</b>：实体没有「所属企业」之外的权限信息，任何按 id 的更新/删除都必须在 Service 层
+ * 校验 {@code disposerId} 是否等于当前登录用户所属企业，否则会形成越权修改他人产品的漏洞。
+ *
+ * @author solid-waste
  */
 @Data
 @EqualsAndHashCode(callSuper = true)

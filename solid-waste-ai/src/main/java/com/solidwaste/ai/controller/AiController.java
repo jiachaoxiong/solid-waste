@@ -33,23 +33,80 @@ import java.util.UUID;
  * <p>
  * 使用 @RestController 注解表示所有方法返回值自动序列化为 JSON，
  * @RequiredArgsConstructor 通过 Lombok 生成构造器注入。
+ * <p>
+ * <b>关键设计与约定</b>
+ * <ul>
+ *   <li><b>两条完全不同的信任边界</b>：
+ *       {@code /api/public/ai/chat} 由 {@code SecurityWhitelist} 放行，<b>匿名可访问</b>，
+ *       因此它必须自己承担"防刷"责任（按 IP 限流，见 {@link #ANON_CHAT_LIMIT}）；
+ *       而 {@code /api/admin/**} 由 Spring Security 的路径规则 + 方法级
+ *       {@code @PreAuthorize("hasRole('ADMIN')")} <b>双重</b>保护。</li>
+ *   <li><b>身份只信 Token</b>：公开接口允许匿名，但调用方<b>不能自带 userId</b> ——
+ *       请求体 DTO 里根本没有该字段，身份一律由
+ *       {@link #currentUserIdOrAnonymous()} 从 JWT 解析，取不到才退化为 0（匿名）。
+ *       这样即便携带了伪造的 userId 也无处生效。</li>
+ *   <li><b>限流在 Controller 层而不是 Service 层</b>：只有这个入口知道客户端 IP，
+ *       而且限流属于接口防护而非业务规则；因此 ChatService 自身不做任何频控，
+ *       任何绕过本控制器的调用都不会被限流。</li>
+ *   <li><b>统一响应体</b>：所有方法都返回 {@code Result<T>}，
+ *       业务失败通常以 HTTP 200 + 业务 code 表达；
+ *       唯一的例外是限流，它抛 {@code RateLimitExceededException}，
+ *       由全局异常处理器映射为 <b>HTTP 429</b>，便于前端按状态码退避重试。</li>
+ * </ul>
+ * <p>
+ * <b>使用时注意</b>：本控制器<b>不做任何参数校验</b>（无 {@code @Valid}），
+ * 空问题、超大文件、不存在的 ID 都会被直接透传到 Service 层，
+ * 参数层面的兜底需要在此处或 Service 层自行补足。
  */
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
 public class AiController {
 
-    /** 匿名 AI 对话限流：单个 IP 在窗口内允许的最大请求数 */
+    /**
+     * 匿名 AI 对话限流：单个 IP 在窗口内允许的最大请求数
+     * <p>
+     * 取值 20 是"够正常用户连续追问、又能挡住脚本刷量"的折中：
+     * 每次对话都会真实调用付费的 LLM 与 Embedding 接口，阈值过高等于开放免费额度。
+     * 注意阈值是<b>写死在代码里</b>的，调整需要重新编译，不能通过配置热改。
+     */
     private static final int ANON_CHAT_LIMIT = 20;
 
-    /** 匿名 AI 对话限流窗口 */
+    /**
+     * 匿名 AI 对话限流窗口
+     * <p>
+     * 固定窗口语义：从<b>该 IP 的第一次请求</b>开始计时 1 分钟，计数到期自动清零。
+     * 注意固定窗口存在临界突刺（窗口末尾与下一窗口开头可以连续通过约两倍配额），
+     * 用于防刷足够，但不是严格匀速限流。
+     */
     private static final Duration ANON_CHAT_WINDOW = Duration.ofMinutes(1);
 
-    /** 匿名 AI 对话限流 key 前缀 */
+    /**
+     * 匿名 AI 对话限流 key 前缀
+     * <p>
+     * 最终 key 形如 {@code rate:ai:chat:1.2.3.4}，前缀用于与其他接口的限流计数隔离，
+     * 避免不同业务共用同一计数器。修改前缀会使已有计数立即失效（等同于放行一轮）。
+     */
     private static final String ANON_CHAT_KEY_PREFIX = "rate:ai:chat:";
 
+    /**
+     * AI 对话服务（构造器注入）
+     * <p>
+     * 接口类型，当前唯一实现是 {@code ChatServiceImpl}；本控制器只关心"问一句、答一句"。
+     */
     private final ChatService chatService;
+    /**
+     * 知识库服务（构造器注入）
+     * <p>
+     * 承担知识库与文档的全部 CRUD；本控制器只做参数搬运与响应包装，不含业务逻辑。
+     */
     private final KnowledgeService knowledgeService;
+    /**
+     * 基于 Redis 的固定窗口限流器（构造器注入）
+     * <p>
+     * 计数保存在 Redis 中，因此限流是<b>集群维度</b>的（多实例部署共享同一计数）；
+     * 其内部实现了 fail-open —— Redis 故障时降级放行，不会因为限流组件不可用而拖垮对话接口。
+     */
     private final RedisRateLimiter rateLimiter;
 
     /**
@@ -58,8 +115,14 @@ public class AiController {
      * 本接口是公开接口（未登录也能用），因此不能强制登录；
      * 但只要携带了有效 Token，就必须使用 Token 中的身份，
      * <b>不能接受客户端传入的 userId</b>（否则可冒用他人会话历史）。
+     * <p>
+     * 注意：返回 0 只是"为了让非空列有位可放"的哨兵值，<b>不是真实用户ID</b>；
+     * 所有匿名访客共用 0，下游无法据此区分不同访客（区分靠 sessionId）。
      *
      * @return 当前登录用户ID，匿名时返回 0
+     *         <p>
+     *         非 null：携带有效 Token 时返回 Token 中的用户ID（正整数），
+     *         Token 缺失/无效/已过期时返回 {@code 0L}
      */
     private Long currentUserIdOrAnonymous() {
         Long userId = CurrentUserUtil.getUserIdOrNull();
@@ -71,20 +134,44 @@ public class AiController {
      * <p>
      * 接收用户问题，调用 ChatService 执行 RAG 流程，返回 AI 生成的回答
      * 以及引用的知识库来源。如果前端未提供 sessionId，则自动生成 UUID。
+     * <p>
+     * <b>执行顺序（顺序不可调换）</b>：先限流，再补 sessionId，最后调用 LLM。
+     * 限流必须放在最前面 —— 否则被限流的请求依然会产生一次 UUID 生成等无用开销，
+     * 更重要的是要在真正花钱的调用之前把请求挡掉。
+     * <p>
+     * <b>注意（限流口径）</b>：限流维度是"客户端 IP"，不是用户也不是会话；
+     * 同一个 IP 后的多个自然人共用 20 次/分钟的配额，
+     * 而同一个用户换 IP（如切换网络）会获得新的配额。
      *
-     * @param request 包含问题、会话ID、可选的知识库ID
+     * @param request     包含问题、会话ID、可选的知识库ID
+     *                    <p>
+     *                    不可为 null：请求体缺失或非法 JSON 时由 Spring MVC 在进入方法前返回
+     *                    400，不会走到方法体内；但 {@code question} 为空不会被拦截，
+     *                    会带着 null 继续调用模型。方法内部会<b>修改</b>该对象的 sessionId 字段。
+     * @param httpRequest 原始 HTTP 请求
+     *                    <p>
+     *                    不可为 null（由 Spring MVC 注入），仅用于提取客户端 IP；
+     *                    该参数<b>不参与</b>响应体构造，也不会被序列化。
      * @return 包含 AI 回答文本和引用来源的响应
+     *         <p>
+     *         统一包装为 {@code Result}；失败时不是返回 null，而是抛出异常
+     *         （限流 → 429，模型/数据库异常 → 5xx 或业务错误码）
+     * @throws RateLimitExceededException 该 IP 在 1 分钟窗口内超过 20 次请求时抛出，
+     *         由全局异常处理器映射为 HTTP <b>429 Too Many Requests</b>；
+     *         提示语刻意不包含阈值与剩余时间，避免被用来探测限流策略
      */
     @PostMapping("/public/ai/chat")
     public Result<ChatResponseVO> chat(@RequestBody ChatRequestDTO request, HttpServletRequest httpRequest) {
         // 匿名限流：本接口无需登录，但后端会真实调用付费 LLM API。
         // 若不限制，匿名脚本可无上限消耗 API 额度，而登录限流对此完全不起作用。
         String clientIp = resolveClientIp(httpRequest);
+        // tryAcquire 返回剩余配额，>=0 表示放行；-1 是"已超限"的哨兵值（与"剩余 0 次"区分）
         if (rateLimiter.tryAcquire(ANON_CHAT_KEY_PREFIX + clientIp, ANON_CHAT_LIMIT, ANON_CHAT_WINDOW) < 0) {
             throw new RateLimitExceededException("请求过于频繁，请稍后再试");
         }
 
         // 如果没有会话ID，自动生成一个 UUID 作为新会话标识
+        // 回填到请求对象上，这样落库与响应体里用的是同一个 sessionId，前端可保存后续接
         if (request.getSessionId() == null || request.getSessionId().isBlank()) {
             request.setSessionId(UUID.randomUUID().toString());
         }
@@ -98,31 +185,56 @@ public class AiController {
      * <b>可信反向代理之后</b>，并由代理负责剥离客户端自带的同名请求头。
      * 若应用直接对外暴露且网关未做处理，攻击者可伪造该头来绕过限流；
      * 直连场景下该头通常不存在，方法会自动回退到 {@code getRemoteAddr()}。
+     * <p>
+     * <b>注意</b>：本方法只做"取值"，不判断代理是否可信，也不校验 IP 格式 ——
+     * 伪造出的任意字符串都会被当作限流 key 使用（因此无法通过该校验获得任何好处，
+     * 但可以无限更换 key 来绕过限流，这正是上面强调"必须在可信代理之后"的原因）。
      *
      * @param request HTTP 请求
+     *                <p>
+     *                不可为 null，由 Spring MVC 注入。
      * @return 客户端 IP
+     *         <p>
+     *         恒为非 null：依次尝试 {@code X-Forwarded-For} 首段、{@code X-Real-IP}、
+     *         {@code getRemoteAddr()}；前两者为空或全空白时才会回退，
+     *         直连场景下最终返回的一定是 TCP 对端地址（不会被伪造）。
      */
     private String resolveClientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
         if (StringUtils.hasText(forwarded)) {
             // XFF 形如 "client, proxy1, proxy2"，只有第一段是原始客户端
+            // 取首段是为了在多层代理下仍按真实客户端限流；若代理未剥离伪造头则会失真
             String first = forwarded.split(",")[0].trim();
             if (StringUtils.hasText(first)) {
                 return first;
             }
         }
+        // 部分网关只设置 X-Real-IP 而不设置 XFF，这里作为第二优先级兜底
         String realIp = request.getHeader("X-Real-IP");
         if (StringUtils.hasText(realIp)) {
             return realIp.trim();
         }
+        // 最终兜底：TCP 对端地址，直连或代理未附加任何头时使用，无法被客户端伪造
         return request.getRemoteAddr();
     }
 
     /**
      * 创建知识库（管理员接口）
+     * <p>
+     * 只创建元数据记录，不涉及向量库；新知识库需要再上传文档才可被检索。
+     * <p>
+     * 注意：{@code @PreAuthorize} 与方法内的业务校验是两回事，
+     * 本方法<b>不校验 dto 内容</b>，名称为空同样会创建成功。
      *
      * @param dto 知识库名称、描述、工作空间ID
+     *            <p>
+     *            不可为 null；{@code workspaceId} 为 null 时按平台级(0)处理，
+     *            {@code name} 语义必填但无代码校验。
      * @return 创建成功的知识库实体
+     *         <p>
+     *         含回填的主键、状态(1) 与审计时间字段，前端可直接用其中的 id 继续上传文档
+     * @throws org.springframework.security.access.AccessDeniedException
+     *         当前登录用户不具备 ADMIN 角色时抛出（在进入方法体之前就被拦截）
      */
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/knowledge-base")
@@ -132,9 +244,18 @@ public class AiController {
 
     /**
      * 查询知识库列表（管理员接口）
+     * <p>
+     * 只返回启用状态的知识库，已停用与已删除的不会出现。
      *
      * @param workspaceId 工作空间ID，0 表示查询平台级知识库
+     *                    <p>
+     *                    可选参数：请求未带时由 {@code defaultValue} 兜底为 {@code 0}，
+     *                    因此<b>不会为 null</b>；取值范围为 {@code 0} 或正整数。
+     *                    传负数或不存在的空间ID只会得到空列表，不会报错。
      * @return 知识库列表（按创建时间倒序）
+     *         <p>
+     *         无数据时为空列表；<b>未分页</b>，数据量大时需前端自行控制展示
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
      */
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/knowledge-base/list")
@@ -147,9 +268,21 @@ public class AiController {
      * 删除知识库（管理员接口）
      * <p>
      * 同时删除知识库关联的所有文档记录和向量数据。
+     * <p>
+     * 注意：这是<b>不可逆</b>操作 —— 向量数据被物理删除且无法随事务回滚恢复，
+     * 而数据库侧只是逻辑删除，二者不一致，因此不要在界面上提供"撤销删除"的错觉。
+     * <p>
+     * 注意：知识库不存在时同样返回成功（Service 不做存在性校验），
+     * 前端无法据此判断是否真的删掉了东西。
      *
      * @param kbId 知识库ID
+     *             <p>
+     *             来自 URL 路径变量，由 Spring MVC 转换为 {@code Long}；
+     *             非数字路径会在进入方法前返回 400；逻辑上应为正整数。
      * @return 操作结果
+     *         <p>
+     *         固定返回成功提示"知识库已删除"，数据部分为 {@code null}（{@code Result<Void>}）
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
      */
     @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/admin/knowledge-base/{kbId}")
@@ -162,10 +295,27 @@ public class AiController {
      * 上传文档到知识库（管理员接口）
      * <p>
      * 支持 PDF/Word/TXT 等格式，上传后自动完成解析、分段、向量化、存储。
+     * <p>
+     * 注意：这是<b>同步</b>接口，处理耗时可观（Tika 解析 + 多次 Embedding 调用），
+     * 大文件容易触发网关/前端超时；接口没有进度查询，超时并不代表服务端已停止处理。
+     * <p>
+     * 注意：不校验文件类型与大小，重复上传同一文件会产生重复向量（检索时同一内容可能被召回多次）。
      *
      * @param kbId 目标知识库ID
+     *             <p>
+     *             来自 URL 路径变量，应为正整数且必须已存在，否则抛业务异常
      * @param file 上传的文件（MultipartFile）
+     *             <p>
+     *             表单字段名固定为 {@code file}；缺失时 Spring MVC 在进入方法前返回 400。
+     *             文件内容由 Tika 嗅探，扩展名不参与判断。
      * @return 文档实体（包含处理状态）
+     *         <p>
+     *         成功时为状态 1（已完成）的文档，含分段数；处理失败不返回该对象而是抛异常，
+     *         因此前端拿到 200 就说明向量已写入（数据库是否留痕见 Service 层说明）
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
+     * @throws com.solidwaste.common.BusinessException 知识库不存在或读取上传流失败时抛出
+     *         <p>
+     *         对应 HTTP 200 + 业务错误码；文件损坏等解析类错误则由底层抛运行时异常（5xx）
      */
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/knowledge-base/{kbId}/document")
@@ -176,9 +326,18 @@ public class AiController {
 
     /**
      * 查询知识库下的文档列表（管理员接口）
+     * <p>
+     * 返回该知识库下全部状态的文档，且<b>包含解析后的全文</b>，
+     * 文档较多时响应体可能很大，不建议高频调用。
      *
      * @param kbId 知识库ID
+     *             <p>
+     *             来自 URL 路径变量，逻辑上应为正整数；不校验是否存在，
+     *             传入不存在的 ID 返回空列表
      * @return 文档列表（按创建时间倒序）
+     *         <p>
+     *         无数据时为空列表；未分页
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
      */
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/admin/knowledge-base/{kbId}/document")
@@ -190,9 +349,17 @@ public class AiController {
      * 删除文档（管理员接口）
      * <p>
      * 同时删除向量库中该文档的所有向量数据。
+     * <p>
+     * 注意：Service 层此方法<b>没有事务</b>，向量删除与数据库删除之间存在不一致窗口；
+     * 且文档不存在时也返回成功，前端不能以"接口成功"推断文档确实被删除了。
      *
      * @param docId 文档ID
+     *              <p>
+     *              来自 URL 路径变量，逻辑上应为正整数；非数字路径在进入方法前返回 400
      * @return 操作结果
+     *         <p>
+     *         固定返回成功提示"文档已删除"，数据部分为 {@code null}
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
      */
     @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/admin/knowledge-base/document/{docId}")

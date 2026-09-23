@@ -4,6 +4,32 @@ import lombok.Data;
 
 /**
  * 平台数据概览VO
+ * <p>
+ * <b>职责</b>：承载「数据概览」看板（首页指标卡）所需的全部顶层指标，
+ * 由 {@code StatisticsServiceImpl#getOverview()} 一次性组装，
+ * 经 {@code GET /api/public/statistics/overview} 原样返回给前端。
+ * 本类只做数据承载，<b>不含任何计算逻辑</b>，所有指标的口径都在 Service 层决定。
+ * <p>
+ * <b>统计口径（与实现强绑定，改动任一字段前请先对照实现）</b>：
+ * <ul>
+ *   <li>{@code totalProducers} / {@code totalDisposers}：产生企业表、处置企业表的<b>全表计数</b>，
+ *       既不区分企业状态，也不要求该企业发布过固废，语义是「平台入驻企业总数」。</li>
+ *   <li>{@code totalWastePublished}：固废表全表计数，<b>包含已下架(0)</b>等所有状态的记录，
+ *       语义是「累计发布过多少条固废」而不是「当前市场在售多少条」。</li>
+ *   <li>{@code totalDisposalQuantity}：<b>已完成订单</b>（status=5）的 {@code agreedQuantity} 求和，
+ *       取的是接单时的「约定处置量」而非实际过磅量；单位为<b>吨</b>。</li>
+ *   <li>{@code recyclingRate}：已处置固废数（status=3）÷ 累计发布固废数 × 100，
+ *       分子分母都按<b>固废条数</b>统计，属于「条数口径」而非「重量口径」。</li>
+ *   <li>{@code newWasteThisMonth} / {@code completedOrdersThisMonth}：分别按固废的 {@code create_time}
+ *       与订单的 {@code complete_time} 落在<b>数据库服务器当前自然月</b>内来过滤，
+ *       注意后者统计的是「本月完成的订单」而不是「本月创建的订单」。</li>
+ * </ul>
+ * <p>
+ * <b>注意</b>：所有字段在实现中都会被显式赋值，<b>不会为 null</b>；
+ * 分母为 0（平台无任何固废）时比率字段返回 {@code 0.0}，不会出现 null 或 NaN。
+ * <p>
+ * <b>注意</b>：本类是平铺结构，字段名即前端取值 key，<b>新增/改名属于接口契约变更</b>，
+ * 需要与前端同步；若只想加指标而不破坏旧前端，应新增字段而不是替换现有字段。
  */
 @Data
 public class OverviewVO {
