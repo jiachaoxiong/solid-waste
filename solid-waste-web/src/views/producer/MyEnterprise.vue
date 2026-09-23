@@ -5,8 +5,8 @@
       <el-form :model="form" :rules="rules" ref="formRef" label-width="100px">
         <el-row :gutter="20">
           <el-col :span="12">
-            <el-form-item label="企业名称" prop="name">
-              <el-input v-model="form.name" placeholder="请输入企业名称" />
+            <el-form-item label="企业名称" prop="enterpriseName">
+              <el-input v-model="form.enterpriseName" placeholder="请输入企业名称" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -99,9 +99,19 @@ const loading = ref(false)
 /** 保存按钮加载状态 */
 const saving = ref(false)
 
-/** 企业信息表单数据 */
+/**
+ * 企业信息表单数据
+ *
+ * 注意：字段名必须与后端 `ProducerEnterpriseDTO` 完全一致 —— 请求体是按字段名
+ * 反序列化的，名字对不上不会报"未知字段"，而是安静地变成 null。
+ * 历史上这里用的是 `name`，导致「企业名称」栏既无法回填、保存也必定被后端
+ * 判为"企业名称不能为空"（`@NotBlank` 校验的是 `enterpriseName`）。
+ *
+ * 遗留：`description`（企业简介）在 DTO 与 `t_producer_enterprise` 中<b>都没有对应字段/列</b>，
+ * 填了也不会被保存，属于待决策项（见账本 P2）。
+ */
 const form = reactive({
-  name: '',
+  enterpriseName: '',
   creditCode: '',
   industryType: '',
   city: '',
@@ -112,7 +122,7 @@ const form = reactive({
 })
 
 const rules = {
-  name: [{ required: true, message: '请输入企业名称', trigger: 'blur' }],
+  enterpriseName: [{ required: true, message: '请输入企业名称', trigger: 'blur' }],
   city: [{ required: true, message: '请选择所在城市', trigger: 'change' }],
   contactPhone: [{ required: true, message: '请输入联系电话', trigger: 'blur' }]
 }

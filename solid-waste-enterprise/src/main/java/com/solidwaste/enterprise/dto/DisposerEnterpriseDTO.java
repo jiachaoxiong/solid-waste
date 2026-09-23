@@ -65,13 +65,18 @@ public class DisposerEnterpriseDTO {
     @NotNull(message = "年处置能力不能为空")
     private BigDecimal disposalCapacity;
 
-    /** 可处置固废类型（逗号分隔的分类ID，如 "1,2,5"） */
     /**
-     * 补充说明 —— 该字段的格式约定不一致之处：
+     * 可处置固废类型
      * <p>
-     * 注意：这里是<b>逗号分隔字符串</b>，而实体 {@code DisposerEnterprise#disposalTypes} 的注释写的是
-     * "JSON 数组格式" —— 两处描述不一致，实际存什么取决于前端传参，数据库侧不做解析，
-     * 因此本字段目前既不能用于精确查询，也无法保证格式统一。
+     * <b>格式约定（以实际数据为准）</b>：数据库列 {@code disposal_types} 的注释是
+     * "可处置固废类型(JSON数组)"，<b>存量数据也确实是 JSON 数组</b>
+     * （实测如 {@code ["工业固废","粉煤灰","煤矸石"]}）。因此前端提交时应写
+     * <b>JSON 数组字符串</b>，解析时先尝试 JSON、失败再退回逗号切分以兼容历史写法。
+     * <p>
+     * <b>历史遗留（2026-09-23 修正）</b>：本字段此前的注释写的是"逗号分隔的分类ID，如 1,2,5"，
+     * 与列注释和实际数据都不一致 —— 它同时误导了两件事：前端用 {@code split(',')} 去解析
+     * JSON（把方括号和引号带进了选项值），以及前端把字段名写成 {@code wasteTypes}
+     * （键名对不上，该值从未被后端接收到）。现已前后端统一为 JSON 数组。
      */
     private String disposalTypes;
 
