@@ -35,7 +35,14 @@ import redis.clients.jedis.JedisPooled;
  *   <li><b>两家厂商共用一个协议，但配置无法共用</b>：DeepSeek 与通义千问都提供 OpenAI 兼容接口，
  *       Spring AI 只能从 {@code spring.ai.openai.*} 生成<b>一个</b> {@code OpenAiApi}（内含 base-url 与 api-key）。
  *       若 Embedding 也走自动配置，向量化请求会被发到 DeepSeek 的地址上，因此这里用
- *       {@code spring.ai.embedding.qwen.*} 单独建一个 {@code OpenAiApi} Bean。
+ *       {@code spring.ai.embedding.qwen.*} 的地址与密钥<b>另建一个客户端专门用于向量化</b>。
+ *       <p>
+ *       <b>关键约束</b>：该客户端<b>只在 {@link #embeddingModel()} 方法内构造，不注册为容器 Bean</b>。
+ *       原因是自动配置的 {@code OpenAiApi} 带 {@code @ConditionalOnMissingBean(OpenAiApi.class)}，
+ *       容器里一旦出现任意同类型 Bean 它就会整体退让，于是 {@code OpenAiChatModel} 会拿到这个
+ *       指向通义千问的客户端去发对话请求 —— 表现为对话 401 或「模型不存在」，
+ *       且报错来源是阿里云而非 DeepSeek，非常不易定位。</li>
+
  *       yml 中另有 {@code spring.ai.openai.embedding.enabled=false} —— 这是 Spring AI 1.0.x 时代的写法，
  *       在 1.1.6 中该属性已不在可用属性清单里，真正生效的开关是 {@code spring.ai.model.embedding=none}；
  *       而业务实际使用的 {@code EmbeddingModel} 始终是本类提供的那个 Bean。</li>
@@ -145,51 +152,32 @@ public class AiConfig {
     private boolean vectorStoreInitializeSchema;
 
     /**
-     * 通义千问 Embedding API（手动创建，不干扰 DeepSeek 的自动配置）
-     * <p>
-     * 用 {@code spring.ai.embedding.qwen.*} 的地址与密钥单独构造一个 OpenAI 兼容客户端，
-     * 专门用于向量化；<b>不设置任何默认请求头与超时</b>，全部沿用 Spring AI 的默认值。
-     * <p>
-     * 注意：本 Bean 的类型是 {@code OpenAiApi}，与 Spring AI 自动配置中那个同类型 Bean
-     * 通过 {@code @ConditionalOnMissingBean} 互斥 —— 也就是说，<b>只要本类存在，
-     * 自动配置就不会再创建自己的 OpenAiApi</b>，而 {@code OpenAiChatModel} 会使用容器中
-     * 这个唯一的 OpenAiApi 实例。因此修改 {@code qwenBaseUrl} / {@code qwenApiKey} 前，
-     * 务必确认聊天模型实际请求的是哪个地址（看启动日志或抓一次请求），
-     * 否则可能出现"对话报模型不存在"这类看起来与 Embedding 无关的故障。
-     * <p>
-     * 另外，向量库（{@code vectorStore}）并不直接依赖本 Bean 的地址 ——
-     * 它只依赖 {@code embeddingModel} 这一抽象，因此换 Embedding 厂商时只需要改这里。
-     *
-     * @return 指向通义千问兼容接口的 {@code OpenAiApi} 实例；单例，由 Spring 容器管理生命周期，
-     *         内部持有连接池，<b>调用方不要自行创建</b>
-     */
-    @Bean
-    public OpenAiApi qwenEmbeddingApi() {
-        return OpenAiApi.builder()
-                .baseUrl(qwenBaseUrl)
-                .apiKey(qwenApiKey)
-                .build();
-    }
-
-    /**
      * 通义千问 EmbeddingModel —— 用于文档向量化和问题向量化
      * <p>
      * 文档入库与用户提问<b>共用同一个向量模型</b>，这是 RAG 能检索到结果的前提：
-     * 双方必须在同一语义空间、同一向量维度上，换其中一端就会导致"检索永远为空"。
+     * 双方必须在同一语义空间、同一向量维度上，换其中一端就会导致「检索永远为空」。
+     * <p>
+     * <b>为什么在这里 {@code new OpenAiApi} 而不是做成 Bean</b>：
+     * 自动配置的 {@code OpenAiApi}（指向 DeepSeek）带 {@code @ConditionalOnMissingBean(OpenAiApi.class)}，
+     * 容器中只要存在任意同类型的 Bean，它就会退让 —— 而 {@code OpenAiChatModel} 是按类型注入的，
+     * 于是会误用这个指向通义千问的客户端去发对话请求，导致 AI 客服始终失败
+     * （报错来自阿里云，而不是 DeepSeek，排查时极易误判为「key 无效」）。
+     * 因此向量侧的客户端只在方法内部构造、不进入容器，让对话侧的自动配置保持完好。
+     * <p>
+     * 该客户端不设置额外请求头与超时，全部沿用 Spring AI 默认值。
      *
-     * @param qwenEmbeddingApi 通义千问兼容接口客户端
-     *                         <p>
-     *                         由 Spring 按类型注入，不可为 null；参数名与
-     *                         {@link #qwenEmbeddingApi()} 的 Bean 名一致，
-     *                         在存在多个 {@code OpenAiApi} 时用于消除歧义。
      * @return 使用 {@code MetadataMode.EMBED} 模式的 Embedding 模型
      *         <p>
      *         {@code MetadataMode.EMBED} 表示<b>只把正文送去向量化、不把元数据拼进文本</b>，
      *         避免元数据内容影响向量语义；该实例线程安全，可被向量库与检索流程并发复用。
      */
     @Bean
-    public EmbeddingModel embeddingModel(OpenAiApi qwenEmbeddingApi) {
-        return new OpenAiEmbeddingModel(qwenEmbeddingApi,
+    public EmbeddingModel embeddingModel() {
+        OpenAiApi qwenApi = OpenAiApi.builder()
+                .baseUrl(qwenBaseUrl)
+                .apiKey(qwenApiKey)
+                .build();
+        return new OpenAiEmbeddingModel(qwenApi,
                 MetadataMode.EMBED,
                 OpenAiEmbeddingOptions.builder()
                         .model(qwenModel)
@@ -205,7 +193,7 @@ public class AiConfig {
      *
      * @param embeddingModel 向量模型
      *                       <p>
-     *                       由 Spring 注入（即 {@link #embeddingModel(OpenAiApi)} 的产物），不可为 null。
+     *                       由 Spring 注入（即 {@link #embeddingModel()} 的产物），不可为 null。
      *                       向量库在 {@code add} / {@code similaritySearch} 时都会调用它，
      *                       因此 Embedding 接口不可用时，读写向量都会失败。
      * @return 以 {@code VectorStore} 为声明类型的 Redis 向量库实例

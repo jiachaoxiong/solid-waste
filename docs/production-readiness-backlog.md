@@ -384,7 +384,7 @@
 
 | # | 问题 | 证据与说明 |
 | --- | --- | --- |
-| 1 | **`AiConfig#qwenEmbeddingApi` 顶掉自动装配的 `OpenAiApi`** | 该 Bean 声明类型是 `OpenAiApi`，而 Spring AI 的 `OpenAiChatAutoConfiguration.openAiApi()` 带 `@ConditionalOnMissingBean`（按类型）→ 自动装配退让。结果 `OpenAiChatModel` 拿到的是**指向阿里云 base-url + `QWEN_API_KEY`** 的客户端，模型名却仍是 `deepseek-v4-flash`，**AI 智能客服必然失败**。<br>**实证**：调用日志中的 401 来自 `help.aliyun.com/zh/model-studio/error-code`，而非 `api.deepseek.com`。<br>**修法**：去掉该 Bean，在 `embeddingModel()` 内直接构造 `OpenAiApi` 实例 —— 容器中不再有第二个同类型 Bean，自动装配即可恢复。 |
+| 1 | ✅ **已修复** —— `AiConfig#qwenEmbeddingApi` 顶掉自动装配的 `OpenAiApi` | 该 Bean 声明类型是 `OpenAiApi`，而 Spring AI 1.1.6 的 `OpenAiChatAutoConfiguration.openAiApi()` 带 `@ConditionalOnMissingBean`（按类型；已核对 sources jar 第 66-67 行）→ 自动装配退让；而 `openAiChatModel(OpenAiApi openAiApi, ...)`（第 88 行）是**按类型注入**的，于是会拿到指向阿里云 + `QWEN_API_KEY` 的客户端，模型名却仍是 `deepseek-v4-flash`。<br>**修复**：去掉该 Bean，改在 `embeddingModel()` 方法内直接构造客户端 —— 容器中不再有同类型 Bean。<br>**验证**：`--debug` 启动后自动配置报告显示 `OpenAiChatAutoConfiguration#openAiApi matched: @ConditionalOnMissingBean (types: ...OpenAiApi; SearchStrategy: all) did not find any beans`，自动装配已恢复。<br>**⚠️ 结论更正**：此前把调用日志中「401 来自 `help.aliyun.com`」作为本缺陷的证据是**错误的** —— 那条 401 来自 RAG 检索阶段的 Embedding 调用（堆栈：`QuestionAnswerAdvisor.before → RedisVectorStore.similaritySearch → OpenAiEmbeddingModel.embeddings`），而向量化走阿里云**本就是设计如此**，失败仅因 `QWEN_API_KEY` 是占位符。真正的问题是请求在检索阶段就中断，**根本没走到 chat 调用**。缺陷本身成立，但依据应是上述源码与自动配置条件，而非那条日志。 |
 
 ### P1 —— 数据正确性 / 安全
 
