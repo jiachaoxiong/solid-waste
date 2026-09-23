@@ -14,11 +14,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 
-import java.util.Collections;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -115,21 +115,17 @@ class ChatServiceImplTest {
     }
 
     /**
-     * 构建 Mock ChatResponse，使用 Spring AI 公开 API 确保版本兼容性
+     * 构建 ChatResponse，使用 Spring AI 公开 API 确保版本兼容性
+     * <p>
+     * <b>刻意不用 Mockito 伪造 {@code ChatResponse}</b>：{@code ChatServiceImpl#extractSources}
+     * 现在要从「响应级」元数据里取检索结果（{@code response.getMetadata().get(...)}），
+     * 而 Mockito 对未 stub 的方法返回 {@code null}，会直接抛 NPE。
+     * 用真实对象既能避免这个坑，也顺带保证了元数据容器真实存在（空容器）。
      */
     private ChatResponse mockChatResponse(String answerText) {
-        ChatResponse response = mock(ChatResponse.class);
-        Generation generation = mock(Generation.class);
-        org.springframework.ai.chat.messages.AssistantMessage message =
-                mock(org.springframework.ai.chat.messages.AssistantMessage.class);
-
-        when(message.getText()).thenReturn(answerText);
-        when(generation.getOutput()).thenReturn(message);
-        // ChatGenerationMetadata 用于 extractSources() 方法
-        when(generation.getMetadata()).thenReturn(mock(ChatGenerationMetadata.class));
-        when(response.getResult()).thenReturn(generation);
-        when(response.getResults()).thenReturn(java.util.List.of(generation));
-
-        return response;
+        Generation generation = new Generation(new AssistantMessage(answerText));
+        return ChatResponse.builder()
+                .generations(List.of(generation))
+                .build();
     }
 }

@@ -18,7 +18,6 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * AI 智能客服实现 —— 基于 Spring AI ChatClient + QuestionAnswerAdvisor（RAG 管道）
@@ -213,50 +212,54 @@ public class ChatServiceImpl implements ChatService {
     }
 
     /**
-     * 从 ChatResponse 元数据中提取检索到的文档引用来源
+     * 从 ChatResponse 的<b>响应级</b>元数据中提取检索到的文档引用来源
      * <p>
-     * Spring AI 的 QuestionAnswerAdvisor 在 RAG 流程中检索到的文档
-     * 会存储在 Generation 的 metadata 中，键名为 RETRIEVED_DOCUMENTS。
-     * 本方法遍历所有 Generation，提取 Document 的元信息，构建前端可展示的引用条目。
+     * Spring AI 的 {@code QuestionAnswerAdvisor} 在 RAG 流程中检索到的文档，
+     * 是回填到<b>响应级</b>元数据（{@code ChatResponse#getMetadata()}，即
+     * {@code ChatResponseMetadata}）里的，键名为 {@link QuestionAnswerAdvisor#RETRIEVED_DOCUMENTS}
+     * （值为 {@code "qa_retrieved_documents"}）。源码依据
+     * （spring-ai-advisors-vector-store 1.1.6，{@code QuestionAnswerAdvisor#after} 第 146 行）：
+     * <pre>
+     * chatResponseBuilder.metadata(RETRIEVED_DOCUMENTS, chatClientResponse.context().get(RETRIEVED_DOCUMENTS));
+     * </pre>
+     * 而 {@code ChatResponse.Builder#metadata(String, Object)} 最终写入
+     * {@code AbstractResponseMetadata#map}，因此只有 {@code response.getMetadata().get(key)} 读得到。
      * <p>
-     * <b>注意（读取位置与版本相关）</b>：在 Spring AI 1.1.6 中，
-     * {@code QuestionAnswerAdvisor} 实际是通过<b>响应级</b>元数据
-     * （{@code ChatResponse#getMetadata()}，即 {@code ChatResponseMetadata}）回填检索结果的，
-     * 键名为 {@code "qa_retrieved_documents"}；而本方法读取的是<b>每个 Generation 自身</b>的元数据，
-     * 两者并不是同一个容器。若运行时发现引用来源始终为空、且只打印出下面那行 debug 日志，
-     * 排查方向就在这里（可对比 {@code response.getMetadata().get(RETRIEVED_DOCUMENTS)}）。
-     * 此处仅作提示，不改变原有实现。
+     * <b>历史缺陷（已于 2026-09-23 修复）</b>：本方法此前遍历<b>每个 Generation 自身</b>的 metadata
+     * 去取该键。Generation 级与响应级是<b>两个不同的容器</b>，永远取不到，
+     * 所以引用来源恒为空列表 —— 检索本身是成功的（回答确实引用了知识库内容），
+     * 只是取值层级读错了。改动本方法时必须回到 advisor 源码确认写入位置，
+     * 不要凭 Generation/Response 的字面语义猜测。
      * <p>
      * <b>注意（元数据取值）</b>：{@code distance} 是 Spring AI 归一化后的距离
      * （0 表示完全一致，越大越不相似），所以 {@code 1 - distance} 才是相似度；
      * 元数据中的其他字段（如 {@code kb_id}）读出来都是<b>字符串</b>，做数值运算前必须自行转换。
      *
-     * @param response Spring AI ChatResponse（可能包含多个 Generation）
+     * @param response Spring AI ChatResponse
      *                 <p>
-     *                 不可为 null；{@code getResults()} 为空列表时返回空结果而不是抛异常。
+     *                 不可为 null，且其 {@code getMetadata()} 必须非 null
+     *                 （由 {@code ChatResponse} 的构造器保证；若在测试中用 Mockito 伪造
+     *                 {@code ChatResponse}，必须自行 stub {@code getMetadata()}，
+     *                 否则这里会抛 {@link NullPointerException}）。
      * @return 引用来源列表，每个条目包含文件名、文本片段、相似度
      *         <p>
      *         恒为非 null 的列表：未检索到文档、元数据中不含检索结果、
      *         或检索结果不是 {@code Document} 类型时，都返回<b>空列表</b>。
      */
-    @SuppressWarnings("unchecked")
     private List<ChatResponseVO.SourceVO> extractSources(ChatResponse response) {
-        return response.getResults().stream()
-                .flatMap(gen -> {
-                    // Spring AI 将 RAG 检索到的文档存储在 Generation metadata 中
-                    Object docsObj = gen.getMetadata().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
-                    if (docsObj instanceof List<?> docs) {
-                        // 过滤出 Document 类型的对象，转为 Stream<Document>
-                        // 用 instanceof 过滤而非直接强转，避免框架更换实现后抛 ClassCastException
-                        return docs.stream()
-                                .filter(d -> d instanceof Document)
-                                .map(d -> (Document) d);
-                    }
-                    // 降级：未找到检索文档时打印 metadata 用于排查
-                    // 用 debug 而非 warn：知识库无命中属于正常业务场景，不应该刷错误日志
-                    log.debug("RAG metadata: {}", gen.getMetadata());
-                    return Stream.empty();
-                })
+        // 检索结果写在「响应级」元数据里，而不是 Generation 级 —— 见方法注释中的源码依据
+        Object docsObj = response.getMetadata().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
+        if (!(docsObj instanceof List<?> docs)) {
+            // 知识库无命中属于正常业务场景，用 debug 而非 warn，避免刷错误日志；
+            // 只打印「键名」不打印内容：值里可能有整段知识库原文，不宜进日志
+            log.debug("响应级元数据中没有检索结果, metadataKeys={}", response.getMetadata().keySet());
+            return List.of();
+        }
+        return docs.stream()
+                // 过滤出 Document 类型，再用受检的 Class#cast 转换
+                // 用 instanceof 过滤而非直接强转，避免框架更换实现后抛 ClassCastException
+                .filter(Document.class::isInstance)
+                .map(Document.class::cast)
                 .map(doc -> {
                     // 从文档元数据中提取文件名
                     // filename 能出现在这里的前提，是它已在 AiConfig#vectorStore 中注册为 tag 元数据字段；
