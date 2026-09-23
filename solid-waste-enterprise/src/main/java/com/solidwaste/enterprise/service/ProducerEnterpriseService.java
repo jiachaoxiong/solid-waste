@@ -1,5 +1,6 @@
 package com.solidwaste.enterprise.service;
 
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.ProducerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 
@@ -71,4 +72,28 @@ public interface ProducerEnterpriseService {
      * @throws com.solidwaste.common.BusinessException 当企业不存在时
      */
     ProducerEnterprise getEnterpriseById(Long id);
+
+    /**
+     * 管理端审核产生企业（通过 / 驳回）
+     * <p>
+     * <b>为什么审核要按类型走独立方法，而不是"先查产生企业、查不到再查处置企业"</b>：
+     * 两张表的主键各自独立自增，同一条合并列表里存在大量"id 相同、类型不同"的记录
+     * （实测种子数据：产生企业 id 1..7、处置企业 id 1..6，6/6 全部冲突）。
+     * 按 id 盲探会让用户在处置企业那一行点「通过」时<b>误审同 id 的产生企业</b> ——
+     * 一个从未被审核过的企业被标记为审核通过。因此审核入口必须显式给出企业类型。
+     * <p>
+     * 注意：入参 {@code id} 是<b>产生企业表的主键</b>，绝不会被解释为处置企业ID；
+     * 本方法<b>不做权限校验</b>，调用方（管理端）必须先通过 ADMIN 鉴权。
+     * <p>
+     * 注意：审核结论是<b>直接覆盖写</b> {@code auditStatus}，重复调用幂等；
+     * 审核通过后企业端再次提交资料会把状态重置回待审(0)，这属于预期行为。
+     *
+     * @param id     产生企业ID（t_producer_enterprise 主键）
+     *               —— 不可为 null；不存在（或已逻辑删除）时返回 false，不抛异常
+     * @param status 目标审核状态
+     *               —— 只应传 {@link AuditStatusEnum#APPROVED} 或 {@link AuditStatusEnum#REJECTED}；
+     *               传 {@code PENDING} 会把企业"打回待审"，语义上不属于审核操作
+     * @return {@code true} 表示企业存在且已更新；{@code false} 表示企业不存在（未做任何写入）
+     */
+    boolean auditEnterprise(Long id, AuditStatusEnum status);
 }

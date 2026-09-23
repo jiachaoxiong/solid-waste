@@ -1,23 +1,22 @@
 package com.solidwaste.enterprise.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.solidwaste.common.BusinessException;
-import com.solidwaste.enterprise.entity.DisposerEnterprise;
-import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
+import com.solidwaste.common.GlobalExceptionHandler;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.mapper.EnterpriseAdminMapper;
-import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.enterprise.service.DisposerEnterpriseService;
+import com.solidwaste.enterprise.service.ProducerEnterpriseService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
@@ -38,12 +37,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 测试管理员企业审核接口：
  * <ul>
  *   <li>企业列表查询（合并产生/处置企业，支持状态筛选与分页）</li>
- *   <li>审核通过（产生企业和处置企业）</li>
- *   <li>审核驳回（产生企业和处置企业）</li>
- *   <li>企业不存在的边界场景</li>
+ *   <li>审核通过 / 驳回（按「类型 + ID」精准定位）</li>
+ *   <li><b>id 冲突场景</b>：处置企业与产生企业主键相同，审核不得串表</li>
+ *   <li>非法类型、旧路径（无 type）等防御性场景</li>
  * </ul>
  * <p>
  * 使用 MockMvc 独立模式测试，不加载完整的 Spring 上下文。
+ * 由于审核接口会抛 {@code BusinessException} 表达"类型非法"，
+ * 这里显式注册 {@link GlobalExceptionHandler} 以便断言业务错误码。
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("AdminEnterpriseController 接口测试")
@@ -52,15 +53,15 @@ class AdminEnterpriseControllerTest {
     /** MockMvc 测试框架入口 */
     private MockMvc mockMvc;
 
-    /** 产生企业 Mapper */
+    /** 产生企业服务（审核操作） */
     @Mock
-    private ProducerEnterpriseMapper producerMapper;
+    private ProducerEnterpriseService producerService;
 
-    /** 处置企业 Mapper */
+    /** 处置企业服务（审核操作 + 清缓存） */
     @Mock
-    private DisposerEnterpriseMapper disposerMapper;
+    private DisposerEnterpriseService disposerService;
 
-    /** 管理端合并分页查询 Mapper（P1-4 起列表查询走此 Mapper） */
+    /** 管理端合并分页查询 Mapper（列表查询使用） */
     @Mock
     private EnterpriseAdminMapper enterpriseAdminMapper;
 
@@ -70,10 +71,14 @@ class AdminEnterpriseControllerTest {
 
     /**
      * 初始化 MockMvc 独立模式
+     * <p>
+     * 注册全局异常处理器，使业务异常（类型非法 → 错误码 400）能以响应体形式被断言。
      */
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
+        mockMvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
     }
 
     @Nested
@@ -147,111 +152,178 @@ class AdminEnterpriseControllerTest {
     class AuditOperations {
 
         /**
-         * 测试：审核通过 - 产生企业
-         * 验证产生企业审核通过后状态变为已通过
+         * 测试：审核通过产生企业 —— 只应调用产生企业服务
          */
         @Test
-        @DisplayName("审核通过-产生企业 - 状态设为已通过")
+        @DisplayName("审核通过-产生企业 - 只调用产生企业服务")
         void shouldApproveProducer() throws Exception {
-            ProducerEnterprise producer = buildProducerEnterprise();
-            producer.setAuditStatus(0);  // 初始：待审核
+            when(producerService.auditEnterprise(1L, AuditStatusEnum.APPROVED)).thenReturn(true);
 
-            when(producerMapper.selectById(1L)).thenReturn(producer);
-
-            mockMvc.perform(put("/api/admin/enterprise/1/approve"))
+            mockMvc.perform(put("/api/admin/enterprise/PRODUCER/1/approve"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200));
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("已通过审核"));
 
-            // 验证审核状态已更新为"已通过"
-            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
-                    entity.getAuditStatus() == 1
-            ));
+            verify(producerService).auditEnterprise(1L, AuditStatusEnum.APPROVED);
+            verifyNoInteractions(disposerService);
         }
 
         /**
-         * 测试：审核通过 - 处置企业
-         * 验证处置企业审核通过后状态变为已通过
+         * 测试：审核通过处置企业 —— 只应调用处置企业服务
          */
         @Test
-        @DisplayName("审核通过-处置企业 - 产生企业不存在时匹配处置企业")
-        void shouldApproveDisposerWhenProducerNotFound() throws Exception {
-            // Mock：产生企业不存在
-            when(producerMapper.selectById(100L)).thenReturn(null);
-            // Mock：处置企业存在
-            DisposerEnterprise disposer = buildDisposerEnterprise();
-            disposer.setAuditStatus(0);
-            when(disposerMapper.selectById(100L)).thenReturn(disposer);
+        @DisplayName("审核通过-处置企业 - 只调用处置企业服务")
+        void shouldApproveDisposer() throws Exception {
+            when(disposerService.auditEnterprise(3L, AuditStatusEnum.APPROVED)).thenReturn(true);
 
-            mockMvc.perform(put("/api/admin/enterprise/100/approve"))
+            mockMvc.perform(put("/api/admin/enterprise/DISPOSER/3/approve"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200));
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("已通过审核"));
 
-            // 验证处置企业审核状态已更新
-            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
-                    entity.getAuditStatus() == 1
-            ));
+            verify(disposerService).auditEnterprise(3L, AuditStatusEnum.APPROVED);
+            verifyNoInteractions(producerService);
         }
 
         /**
-         * 测试：审核驳回 - 产生企业
+         * <b>核心回归用例</b>：两张表存在同 id 记录时，审核处置企业不得串到产生企业
+         * <p>
+         * 实测数据：产生企业 id 1..7、处置企业 id 1..6，<b>6/6 全部冲突</b>。
+         * 修复前接口只接 id，内部先查产生企业表、命中即 return，
+         * 于是对处置企业 id=3 点「通过」会把<b>产生企业 id=3</b> 置为已通过。
+         * <p>
+         * 本用例断言：审核 DISPOSER/3 时，产生企业服务<b>完全不被触碰</b>
+         * （不是"结果碰巧对"，而是结构上不可能再去查产生企业表）。
          */
         @Test
-        @DisplayName("审核驳回-产生企业 - 状态设为已驳回")
-        void shouldRejectProducer() throws Exception {
-            ProducerEnterprise producer = buildProducerEnterprise();
-            producer.setAuditStatus(0);  // 初始：待审核
+        @DisplayName("id冲突回归 - 审核 DISPOSER/3 绝不触碰产生企业（同 id 也在）")
+        void shouldNeverTouchProducerWhenAuditingCollidingDisposerId() throws Exception {
+            // id=3 在两张表里都存在：处置企业服务返回成功
+            when(disposerService.auditEnterprise(3L, AuditStatusEnum.APPROVED)).thenReturn(true);
 
-            when(producerMapper.selectById(1L)).thenReturn(producer);
-
-            mockMvc.perform(put("/api/admin/enterprise/1/reject")
-                            .param("reason", "企业信息不完整"))
+            mockMvc.perform(put("/api/admin/enterprise/DISPOSER/3/approve"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200));
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("已通过审核"));
 
-            // 验证审核状态已更新为"已驳回"
-            verify(producerMapper, times(1)).updateById(argThat((ProducerEnterprise entity) ->
-                    entity.getAuditStatus() == 2
-            ));
+            verify(disposerService).auditEnterprise(3L, AuditStatusEnum.APPROVED);
+            // 关键断言：产生企业服务一次都不能被调用
+            verifyNoInteractions(producerService);
         }
 
         /**
-         * 测试：审核驳回 - 处置企业
+         * 测试：审核驳回处置企业时同样按类型定向，且 reason 参数被接受
          */
         @Test
-        @DisplayName("审核驳回-处置企业 - 产生企业不存在时匹配处置企业")
-        void shouldRejectDisposerWhenProducerNotFound() throws Exception {
-            when(producerMapper.selectById(200L)).thenReturn(null);
-            DisposerEnterprise disposer = buildDisposerEnterprise();
-            disposer.setAuditStatus(0);
-            when(disposerMapper.selectById(200L)).thenReturn(disposer);
+        @DisplayName("审核驳回-处置企业 - 只调用处置企业服务")
+        void shouldRejectDisposer() throws Exception {
+            when(disposerService.auditEnterprise(3L, AuditStatusEnum.REJECTED)).thenReturn(true);
 
-            mockMvc.perform(put("/api/admin/enterprise/200/reject")
+            mockMvc.perform(put("/api/admin/enterprise/DISPOSER/3/reject")
                             .param("reason", "资质不符合要求"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200));
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("已驳回"));
 
-            verify(disposerMapper, times(1)).updateById(argThat((DisposerEnterprise entity) ->
-                    entity.getAuditStatus() == 2
-            ));
+            verify(disposerService).auditEnterprise(3L, AuditStatusEnum.REJECTED);
+            verifyNoInteractions(producerService);
         }
 
         /**
-         * 测试：审核操作 - 企业不存在
-         * 验证两种类型都未匹配到时仍返回成功（不抛异常）
+         * 测试：审核驳回产生企业
          */
         @Test
-        @DisplayName("企业不存在 - 两种类型都未匹配到")
-        void shouldReturnNotFoundWhenNeitherExists() throws Exception {
-            when(producerMapper.selectById(999L)).thenReturn(null);
-            when(disposerMapper.selectById(999L)).thenReturn(null);
+        @DisplayName("审核驳回-产生企业 - 只调用产生企业服务")
+        void shouldRejectProducer() throws Exception {
+            when(producerService.auditEnterprise(1L, AuditStatusEnum.REJECTED)).thenReturn(true);
 
-            mockMvc.perform(put("/api/admin/enterprise/999/approve"))
+            mockMvc.perform(put("/api/admin/enterprise/PRODUCER/1/reject")
+                            .param("reason", "企业信息不完整"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("已驳回"));
+
+            verify(producerService).auditEnterprise(1L, AuditStatusEnum.REJECTED);
+            verifyNoInteractions(disposerService);
+        }
+
+        /**
+         * 测试：目标类型下企业不存在 —— 保持既有契约（HTTP 200 + message=企业不存在）
+         */
+        @Test
+        @DisplayName("企业不存在 - 返回 200 且 message 为「企业不存在」")
+        void shouldReportNotFoundViaMessage() throws Exception {
+            when(disposerService.auditEnterprise(999L, AuditStatusEnum.APPROVED)).thenReturn(false);
+
+            mockMvc.perform(put("/api/admin/enterprise/DISPOSER/999/approve"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("企业不存在"));
+        }
+
+        /**
+         * 测试：类型大小写不敏感（与注册接口归一化 role 的风格保持一致）
+         */
+        @Test
+        @DisplayName("类型归一化 - 小写 disposer 也能正确路由")
+        void shouldNormalizeTypeCase() throws Exception {
+            when(disposerService.auditEnterprise(3L, AuditStatusEnum.APPROVED)).thenReturn(true);
+
+            mockMvc.perform(put("/api/admin/enterprise/disposer/3/approve"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200));
 
-            // 验证没有执行任何更新操作
-            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
-            verify(disposerMapper, never()).updateById(any(DisposerEnterprise.class));
+            verify(disposerService).auditEnterprise(3L, AuditStatusEnum.APPROVED);
+        }
+
+        /**
+         * 测试：类型首尾空格被裁剪
+         */
+        @Test
+        @DisplayName("类型归一化 - 首尾空格会被裁剪")
+        void shouldTrimTypeWhitespace() throws Exception {
+            when(producerService.auditEnterprise(1L, AuditStatusEnum.APPROVED)).thenReturn(true);
+
+            mockMvc.perform(put("/api/admin/enterprise/{type}/{id}/approve", " PRODUCER ", 1L))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            verify(producerService).auditEnterprise(1L, AuditStatusEnum.APPROVED);
+        }
+
+        /**
+         * 测试：未知类型必须报 400，<b>不能兜底成处置企业</b>
+         * <p>
+         * 一旦兜底，传错类型就会静默审错表 —— 正是本次修复要根除的行为。
+         */
+        @Test
+        @DisplayName("非法类型 - 返回业务错误码400，且不触碰任何服务")
+        void shouldRejectUnknownType() throws Exception {
+            mockMvc.perform(put("/api/admin/enterprise/WAREHOUSE/1/approve"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(400));
+
+            verifyNoInteractions(producerService, disposerService);
+        }
+
+        /**
+         * 测试：旧的两段式路径不再进入审核逻辑
+         * <p>
+         * 这是"结构性保证"：旧客户端不会退化成"按 id 盲探"的误审行为。
+         * <p>
+         * 注意：这里<b>刻意不断言具体状态码</b>。独立 MockMvc 下"未匹配到处理器"的异常映射
+         * 与真实应用（还隔着 Security 过滤器链）并不一致，断言状态码等于在测框架配置。
+         * 真正要锁住的性质是：<b>请求没有到达任何一个审核逻辑</b>，
+         * 因此只断言"不是成功响应" + "两个服务都没被触碰"。
+         */
+        @Test
+        @DisplayName("旧路径 - 不带 type 的 /{id}/approve 不再进入审核逻辑")
+        void shouldNotMapLegacyPathWithoutType() throws Exception {
+            MvcResult result = mockMvc.perform(put("/api/admin/enterprise/1/approve"))
+                    .andReturn();
+
+            assertThat(result.getResponse().getStatus()).isNotEqualTo(200);
+            verifyNoInteractions(producerService, disposerService);
         }
     }
 
@@ -356,42 +428,5 @@ class AdminEnterpriseControllerTest {
         page.setRecords(records);
         page.setTotal(total);
         return page;
-    }
-
-    /**
-     * 构建测试用的产生企业实体
-     */
-    private ProducerEnterprise buildProducerEnterprise() {
-        ProducerEnterprise p = new ProducerEnterprise();
-        p.setId(1L);
-        p.setEnterpriseName("北京化工有限公司");
-        p.setCreditCode("91110000MA12345678");
-        p.setCity("北京市");
-        p.setIndustryType("化工");
-        p.setContactPerson("张三");
-        p.setContactPhone("13800138000");
-        p.setAddress("北京市朝阳区XX路100号");
-        p.setAuditStatus(1);
-        p.setCreateTime(LocalDateTime.now());
-        return p;
-    }
-
-    /**
-     * 构建测试用的处置企业实体
-     */
-    private DisposerEnterprise buildDisposerEnterprise() {
-        DisposerEnterprise d = new DisposerEnterprise();
-        d.setId(2L);
-        d.setEnterpriseName("北京绿源环保处置有限公司");
-        d.setCreditCode("91110000MA87654321");
-        d.setCity("北京市");
-        d.setDisposalTypes("1,2,3");
-        d.setDisposalCapacity(new BigDecimal("50000.00"));
-        d.setContactPerson("李四");
-        d.setContactPhone("13900139000");
-        d.setAddress("北京市通州区XX路200号");
-        d.setAuditStatus(1);
-        d.setCreateTime(LocalDateTime.now());
-        return d;
     }
 }

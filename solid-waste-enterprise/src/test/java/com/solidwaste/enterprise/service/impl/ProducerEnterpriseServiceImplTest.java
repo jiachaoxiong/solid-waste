@@ -2,6 +2,7 @@ package com.solidwaste.enterprise.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.ProducerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
@@ -199,6 +200,62 @@ class ProducerEnterpriseServiceImplTest {
             assertThatThrownBy(() -> producerService.getEnterpriseById(999L))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("企业不存在");
+        }
+    }
+
+    @Nested
+    @DisplayName("管理端审核产生企业 auditEnterprise()")
+    class AuditEnterprise {
+
+        /**
+         * 测试：审核通过按主键精准更新，状态写为 1（已通过）
+         */
+        @Test
+        @DisplayName("审核通过 - 按企业ID定位并写入状态1")
+        void shouldApproveById() {
+            testEnterprise.setAuditStatus(0);
+            when(producerMapper.selectById(1L)).thenReturn(testEnterprise);
+
+            boolean audited = producerService.auditEnterprise(1L, AuditStatusEnum.APPROVED);
+
+            assertThat(audited).isTrue();
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getAuditStatus()).isEqualTo(AuditStatusEnum.APPROVED.getCode());
+        }
+
+        /**
+         * 测试：审核驳回，状态写为 2（已驳回）
+         */
+        @Test
+        @DisplayName("审核驳回 - 按企业ID定位并写入状态2")
+        void shouldRejectById() {
+            testEnterprise.setAuditStatus(0);
+            when(producerMapper.selectById(1L)).thenReturn(testEnterprise);
+
+            boolean audited = producerService.auditEnterprise(1L, AuditStatusEnum.REJECTED);
+
+            assertThat(audited).isTrue();
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getAuditStatus()).isEqualTo(AuditStatusEnum.REJECTED.getCode());
+        }
+
+        /**
+         * 测试：企业不存在时返回 false 且不写库
+         * <p>
+         * 注意与 {@code getEnterpriseById} 的区别：那是"查询"，不存在要抛异常；
+         * 这里是"审核"，不存在只是没审到，用返回值表达，好让 Controller 维持既有响应契约。
+         */
+        @Test
+        @DisplayName("企业不存在 - 返回 false 且不写库")
+        void shouldReturnFalseWhenNotFound() {
+            when(producerMapper.selectById(999L)).thenReturn(null);
+
+            boolean audited = producerService.auditEnterprise(999L, AuditStatusEnum.APPROVED);
+
+            assertThat(audited).isFalse();
+            verify(producerMapper, never()).updateById(any(ProducerEnterprise.class));
         }
     }
 

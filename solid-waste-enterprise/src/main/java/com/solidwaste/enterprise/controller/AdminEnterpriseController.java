@@ -2,15 +2,14 @@ package com.solidwaste.enterprise.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
-import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.enums.AuditStatusEnum;
-import com.solidwaste.enterprise.entity.DisposerEnterprise;
-import com.solidwaste.enterprise.entity.ProducerEnterprise;
-import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
+import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.enterprise.mapper.EnterpriseAdminMapper;
-import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.enterprise.service.DisposerEnterpriseService;
+import com.solidwaste.enterprise.service.ProducerEnterpriseService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -23,13 +22,23 @@ import java.util.*;
  * 为系统管理员提供企业信息的综合管理功能：
  * <ul>
  *   <li><b>企业列表查询</b>：合并展示产生企业和处置企业，支持按审核状态筛选和分页</li>
- *   <li><b>审核通过</b>：将企业审核状态改为"已通过"</li>
- *   <li><b>审核驳回</b>：将企业审核状态改为"已驳回"</li>
+ *   <li><b>审核通过 / 驳回</b>：按「企业类型 + 企业ID」精准定位后更新审核状态</li>
  * </ul>
  * <p>
  * 由于产生企业和处置企业使用不同表存储，列表查询通过 {@link EnterpriseAdminMapper} 的
  * UNION ALL 在<b>数据库侧</b>完成合并、排序与分页（P1-4，取代了原先的「全量查询 + 内存排序 +
- * subList」实现）；审核操作仍通过尝试匹配两种企业类型来执行。
+ * subList」实现）。
+ * <p>
+ * <b>审核接口必须携带企业类型（2026-09-23 修复）</b>：
+ * 两张表的主键各自独立自增，合并列表里存在大量「id 相同、类型不同」的记录
+ * （实测种子数据：产生企业 id 1..7、处置企业 id 1..6，<b>6/6 全部冲突</b>）。
+ * 修复前审核接口<b>只接 id</b>，内部「先查产生企业、查不到再查处置企业」，
+ * 于是管理员对处置企业点「通过」时，实际被置为已通过的是<b>同 id 的产生企业</b> ——
+ * 一个从未被审核的企业被非法标记为通过。
+ * <p>
+ * 现在审核路径形如 {@code PUT /api/admin/enterprise/{type}/{id}/approve}：
+ * <b>类型是路径的一部分，结构上无法省略</b>，不存在"猜错类型"的可能。
+ * 旧的两段式路径（{@code /{id}/approve}）已不再映射，会直接 404 而不是退化成误审。
  * <p>
  * 接口路径前缀：/api/admin/enterprise，需要管理员权限。
  * <p>
@@ -37,16 +46,18 @@ import java.util.*;
  * <ul>
  *   <li><b>合并列表的 id 不唯一</b>：两张表的主键各自独立自增，同一条列表里可能出现两条 id 相同、
  *       仅 {@code type}（PRODUCER / DISPOSER）不同的记录。前端若用 id 作为列表 key 会渲染错乱，
- *       必须用 {@code type + id} 组合定位。</li>
- *   <li><b>审核接口按固定顺序探测企业类型</b>：先查产生企业表，未命中再查处置企业表，
- *       命中即返回。因此当同 id 的企业在两表中<b>同时存在</b>时，产生企业会被优先处理，
- *       处置企业那条<b>永远无法通过本接口被审核</b>（这是"单 id + 两表"设计的固有限制，
- *       前端从列表带上 type 才能彻底解决）。</li>
- *   <li><b>不存在不是错误</b>：审核接口在企业不存在时依旧返回 HTTP 200 且 {@code code=0}，
+ *       必须用 {@code type + id} 组合定位；调审核接口时也必须把该行的 {@code type} 一并带上。</li>
+ *   <li><b>type 不做静默容错</b>：只接受 PRODUCER / DISPOSER（大小写与首尾空格会被归一化），
+ *       其余取值一律抛 {@link BusinessException}（400），
+ *       避免把未知类型"兜底"成处置企业而再次出现审错对象。</li>
+ *   <li><b>不存在不是错误</b>：审核接口在企业不存在时依旧返回 HTTP 200 且 {@code code=200}，
  *       只把提示语放进 message（"企业不存在"）。调用方必须读 message，不能只判断 code。</li>
  *   <li><b>驳回原因未落库</b>：{@code reason} 目前只在接口签名中存在，不写任何表/日志。</li>
  *   <li><b>审核结论会被企业自己覆盖</b>：企业端再次提交资料会把 auditStatus 重置为 0，
  *       管理端看到"已通过"的企业又变回待审属预期行为。</li>
+ *   <li><b>缓存清除在 Service 层完成</b>：处置企业的审核会清掉两个维度的缓存
+ *       （见 {@link DisposerEnterpriseService#auditEnterprise}），本控制器不直接接触缓存；
+ *       产生企业没有缓存，因此无需处理。</li>
  * </ul>
  */
 @RestController
@@ -55,10 +66,20 @@ import java.util.*;
 @RequiredArgsConstructor
 public class AdminEnterpriseController {
 
-    /** 产生企业 MyBatis-Plus Mapper（审核操作使用） */
-    private final ProducerEnterpriseMapper producerMapper;
-    /** 处置企业 MyBatis-Plus Mapper（审核操作使用） */
-    private final DisposerEnterpriseMapper disposerMapper;
+    /**
+     * 企业类型取值 —— 产生企业
+     * <p>
+     * 与 {@link EnterpriseAdminMapper} 中 UNION 查询写死的 {@code 'PRODUCER'} 别名、
+     * 以及前端列表行上的 {@code type} 字段必须保持一致。
+     */
+    private static final String TYPE_PRODUCER = "PRODUCER";
+    /** 企业类型取值 —— 处置企业（同上，需与 SQL 别名、前端字段保持一致） */
+    private static final String TYPE_DISPOSER = "DISPOSER";
+
+    /** 产生企业服务（审核操作使用） */
+    private final ProducerEnterpriseService producerService;
+    /** 处置企业服务（审核操作使用；同时负责清除其 Redis 缓存） */
+    private final DisposerEnterpriseService disposerService;
     /** 管理端合并分页查询 Mapper（列表查询使用） */
     private final EnterpriseAdminMapper enterpriseAdminMapper;
 
@@ -82,7 +103,7 @@ public class AdminEnterpriseController {
      * @param size        每页条数（上限见 {@link PageUtils#MAX_SIZE}）
      *                    —— null 或 &lt;1 会被纠正为 10
      * @return 分页后的企业列表，每条记录包含企业基本信息和审核状态
-     *         —— 含 type 字段以区分企业类型
+     *         —— 含 type 字段以区分企业类型；<b>前端必须把该 type 回传给审核接口</b>
      */
     @GetMapping("/list")
     public Result<PageResult<Map<String, Object>>> list(
@@ -108,82 +129,101 @@ public class AdminEnterpriseController {
     /**
      * 审核通过企业
      * <p>
-     * 根据ID依次尝试匹配产生企业和处置企业，找到后将其审核状态设为"已通过"。
-     * 如果两种类型都没有匹配到，返回"企业不存在"。
+     * 按「类型 + ID」精准定位目标企业并置为已通过，<b>不会再自动尝试另一种企业类型</b>。
      * <p>
-     * 注意：<b>先产生企业、后处置企业</b>的顺序是硬编码的 —— 两表 id 可能重复，
-     * 命中产生企业后立即返回，不会再去看处置企业表，因此处置企业同 id 记录无法被审核。
+     * 注意：企业不存在时<b>不抛异常</b>，返回 HTTP 200 + message="企业不存在"，
+     * 前端需要判断 message 才能给出正确提示；此时也没有任何写库与清缓存动作。
      * <p>
-     * 注意：企业不存在时<b>不抛异常</b>，返回 HTTP 200 + code=0 + message="企业不存在"，
-     * 前端需要判断 message 才能给出正确提示。
-     * <p>
-     * 注意：本方法<b>无 @Transactional</b>，但每次只做一条 updateById，单语句本身是原子的，
+     * 注意：本方法<b>无 @Transactional</b>，每次只做一条 updateById，单语句本身是原子的，
      * 且 {@code auditStatus} 是直接覆盖写，重复调用（幂等）不会产生副作用。
      *
-     * @param id 企业ID（可能属于产生企业表或处置企业表）
-     *           —— 路径变量，不可为 null
+     * @param type 企业类型（PRODUCER / DISPOSER）
+     *             —— 大小写与首尾空格会被归一化；其它取值抛 400，不做兜底猜测
+     * @param id   企业ID（在 {@code type} 指定的那张表内唯一）
+     *             —— 路径变量，不可为 null
      * @return 操作结果
      *         —— message 为"已通过审核"或"企业不存在"，data 恒为 null
+     * @throws BusinessException 当 type 缺失或不是 PRODUCER / DISPOSER 时
+     *         （错误码 400；避免静默兜底成处置企业而审错对象）
      */
-    @PutMapping("/{id}/approve")
-    public Result<Void> approve(@PathVariable Long id) {
-        // 先尝试匹配产生企业：selectById 自带逻辑删除条件，已删除企业视为不存在
-        ProducerEnterprise producer = producerMapper.selectById(id);
-        if (producer != null) {
-            // 用枚举常量而非字面量 1，避免状态码含义变更时遗漏此处
-            producer.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
-            producerMapper.updateById(producer);
-            return Result.ok("已通过审核", null);
-        }
-        // 再尝试匹配处置企业（仅在产生企业表未命中时执行，两表 id 相同时处置企业会被跳过）
-        DisposerEnterprise disposer = disposerMapper.selectById(id);
-        if (disposer != null) {
-            // 注意：这里直接改库，不会清除 DisposerEnterpriseServiceImpl 的 Redis 缓存，
-            // 企业端 /info 在缓存过期前仍可能读到旧的 auditStatus
-            disposer.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
-            disposerMapper.updateById(disposer);
-            return Result.ok("已通过审核", null);
-        }
-        // 两张表都没有：属于业务上的"资源不存在"，但当前实现仍返回成功码，仅用 message 表达
-        return Result.ok("企业不存在", null);
+    @PutMapping("/{type}/{id}/approve")
+    public Result<Void> approve(@PathVariable String type, @PathVariable Long id) {
+        boolean audited = audit(type, id, AuditStatusEnum.APPROVED);
+        return Result.ok(audited ? "已通过审核" : "企业不存在", null);
     }
 
     /**
      * 审核驳回企业
      * <p>
-     * 根据ID依次尝试匹配产生企业和处置企业，找到后将其审核状态设为"已驳回"。
-     * 如果两种类型都没有匹配到，返回"企业不存在"。
-     * <p>
-     * 注意：与 {@link #approve} 完全相同的探测顺序与限制（产生企业优先，同 id 处置企业无法被驳回）。
+     * 与 {@link #approve} 完全相同的定位方式与限制（必须显式给出 type）。
      * <p>
      * 注意：{@code reason} <b>不会被持久化</b>，也不会写入日志，接口语义与实际行为不一致 ——
      * 前端若展示"驳回原因"只能自行保存，不要期待下次查询能取回。
      *
-     * @param id     企业ID（可能属于产生企业表或处置企业表）
+     * @param type   企业类型（PRODUCER / DISPOSER）
+     *               —— 大小写与首尾空格会被归一化；其它取值抛 400
+     * @param id     企业ID（在 {@code type} 指定的那张表内唯一）
      *               —— 路径变量，不可为 null
      * @param reason 驳回原因（可选，暂未持久化存储）
      *               —— 传了也不会落库
      * @return 操作结果
      *         —— message 为"已驳回"或"企业不存在"，data 恒为 null
+     * @throws BusinessException 当 type 缺失或不是 PRODUCER / DISPOSER 时
      */
-    @PutMapping("/{id}/reject")
-    public Result<Void> reject(@PathVariable Long id, @RequestParam(required = false) String reason) {
-        // 先尝试匹配产生企业
-        ProducerEnterprise producer = producerMapper.selectById(id);
-        if (producer != null) {
-            // 驳回同样只是覆盖状态字段：不会通知企业、不记录原因，企业端需主动刷新才能看到
-            producer.setAuditStatus(AuditStatusEnum.REJECTED.getCode());
-            producerMapper.updateById(producer);
-            return Result.ok("已驳回", null);
+    @PutMapping("/{type}/{id}/reject")
+    public Result<Void> reject(@PathVariable String type, @PathVariable Long id,
+                              @RequestParam(required = false) String reason) {
+        boolean audited = audit(type, id, AuditStatusEnum.REJECTED);
+        return Result.ok(audited ? "已驳回" : "企业不存在", null);
+    }
+
+    /**
+     * 审核调度：按企业类型把请求分发给对应的服务
+     * <p>
+     * <b>这里是修复"审错对象"的核心</b>：类型由调用方显式给出，
+     * 分发时只访问该类型对应的那一张表，不再有"先查产生企业、命中即 return"的隐式优先级。
+     * <p>
+     * 注意：两种类型走的是不同的 Service 方法，其缓存处理也不同 ——
+     * 处置企业会清两个维度的 Redis 缓存，产生企业没有缓存。
+     * 新增企业类型时，此处的分支与
+     * {@link #normalizeType(String)} 的白名单必须同步扩展。
+     *
+     * @param type   原始类型字符串（可为任意大小写，含首尾空格）
+     * @param id     企业ID
+     * @param status 目标审核状态
+     * @return {@code true} 表示企业存在且已更新；{@code false} 表示该类型下不存在该 id
+     * @throws BusinessException 类型不合法时（错误码 400）
+     */
+    private boolean audit(String type, Long id, AuditStatusEnum status) {
+        String normalized = normalizeType(type);
+        if (TYPE_PRODUCER.equals(normalized)) {
+            return producerService.auditEnterprise(id, status);
         }
-        // 再尝试匹配处置企业
-        DisposerEnterprise disposer = disposerMapper.selectById(id);
-        if (disposer != null) {
-            // 同样不会清除处置企业的 userId/id 维度缓存，属于已知的缓存未失效点
-            disposer.setAuditStatus(AuditStatusEnum.REJECTED.getCode());
-            disposerMapper.updateById(disposer);
-            return Result.ok("已驳回", null);
+        return disposerService.auditEnterprise(id, status);
+    }
+
+    /**
+     * 归一化并校验企业类型
+     * <p>
+     * 归一化规则与注册接口保持一致的风格（见 {@code AuthServiceImpl} 对 role 的处理）：
+     * 去除首尾空格 + 转大写，因此 {@code disposer}、{@code " DISPOSER "} 都能被接受。
+     * <p>
+     * <b>刻意不做"未知类型兜底成处置企业"</b>：一旦兜底，传错类型就会静默审错表，
+     * 正是本次要修掉的那类缺陷；这里宁可报 400 让调用方立刻暴露问题。
+     *
+     * @param type 原始类型字符串
+     * @return 归一化后的类型（PRODUCER / DISPOSER）
+     * @throws BusinessException 为空或不在白名单内时（错误码 400）
+     */
+    private String normalizeType(String type) {
+        if (type == null || type.isBlank()) {
+            throw new BusinessException(400, "企业类型不能为空，仅支持 PRODUCER 或 DISPOSER");
         }
-        return Result.ok("企业不存在", null);
+        // Locale.ROOT 而非默认 Locale：避免土耳其语等区域把 "i" 转成 "İ" 导致匹配失败
+        String normalized = type.trim().toUpperCase(Locale.ROOT);
+        if (!TYPE_PRODUCER.equals(normalized) && !TYPE_DISPOSER.equals(normalized)) {
+            throw new BusinessException(400, "企业类型不合法，仅支持 PRODUCER 或 DISPOSER");
+        }
+        return normalized;
     }
 }

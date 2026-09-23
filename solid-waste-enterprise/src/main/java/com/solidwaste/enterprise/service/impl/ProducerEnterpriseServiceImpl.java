@@ -3,6 +3,7 @@ package com.solidwaste.enterprise.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.ProducerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
@@ -142,5 +143,38 @@ public class ProducerEnterpriseServiceImpl implements ProducerEnterpriseService 
             throw new BusinessException("企业不存在");
         }
         return enterprise;
+    }
+
+    /**
+     * 管理端审核产生企业（通过 / 驳回）
+     * <p>
+     * 直接按<b>产生企业表主键</b>定位记录并覆盖写 {@code auditStatus}，不做任何"猜类型"的探测，
+     * 因此不存在"审错企业"的可能（详见接口方法注释中的 id 冲突说明）。
+     * <p>
+     * <b>为什么这里不需要清缓存</b>：本实现类<b>完全没有使用 Redis 缓存</b>
+     * （类注释已说明"当前版本产生企业未使用 Redis 缓存"），所以审核结果下一次查询就能读到，
+     * 不存在处置企业那边"缓存了旧 auditStatus"的问题。
+     * 若将来给产生企业加上 {@code @Cacheable}，<b>必须同步在此处补缓存清除</b>。
+     * <p>
+     * <b>为什么不加 @Transactional</b>：本方法只有"一次查询 + 一次更新"，
+     * {@code updateById} 单语句本身就是原子的；不开启事务反而让写库立即提交，
+     * 避免出现"事务未提交但缓存已清"的窗口（与处置企业审核保持一致的取舍）。
+     *
+     * @param id     产生企业ID（t_producer_enterprise 主键）
+     * @param status 目标审核状态（APPROVED / REJECTED）
+     * @return {@code true} 表示企业存在且已更新；{@code false} 表示企业不存在（未做任何写入）
+     */
+    @Override
+    public boolean auditEnterprise(Long id, AuditStatusEnum status) {
+        // selectById 自带逻辑删除条件：已删除的企业视为"不存在"，不会被审核
+        ProducerEnterprise enterprise = producerMapper.selectById(id);
+        if (enterprise == null) {
+            // 返回 false 而不是抛异常：企业可能刚被删除，属于正常业务分支，不是系统错误
+            return false;
+        }
+        // 用枚举 code 而非字面量，避免状态码含义变更时遗漏此处
+        enterprise.setAuditStatus(status.getCode());
+        producerMapper.updateById(enterprise);
+        return true;
     }
 }

@@ -1,5 +1,6 @@
 package com.solidwaste.enterprise.service;
 
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.DisposerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 
@@ -23,7 +24,7 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
  *       {@code enterprise::disposer:userId:{userId}} 与 {@code enterprise::disposer:id:{id}}；
  *       同一个企业可能同时存在两份缓存，各自独立失效。</li>
  *   <li>{@code updateEnterprise} 只清除 <b>userId 维度</b>的键，按 id 维度的缓存要等 TTL 过期；
- *       管理端审核（直接操作 Mapper）不会清除任何缓存。</li>
+ *       {@code auditEnterprise}（管理端审核）则<b>两个维度都清</b>，审核结论立即可见。</li>
  *   <li>与产生企业服务不同：这里的查询结果会被序列化进 Redis，
  *       实体字段结构调整时需考虑线上缓存的兼容性。</li>
  * </ul>
@@ -81,4 +82,32 @@ public interface DisposerEnterpriseService {
      *         （该异常不会被缓存，不会出现"缓存穿透固化"）
      */
     DisposerEnterprise getEnterpriseById(Long id);
+
+    /**
+     * 管理端审核处置企业（通过 / 驳回）
+     * <p>
+     * <b>为什么审核要按类型走独立方法，而不是"先查产生企业、查不到再查处置企业"</b>：
+     * 两张表的主键各自独立自增，同一条合并列表里存在大量"id 相同、类型不同"的记录
+     * （实测种子数据：产生企业 id 1..7、处置企业 id 1..6，6/6 全部冲突）。
+     * 按 id 盲探会让用户在处置企业那一行点「通过」时<b>误审同 id 的产生企业</b>。
+     * 因此审核入口必须显式给出企业类型。
+     * <p>
+     * <b>本方法会同时清除两个维度的缓存</b>（{@code disposer:id:{id}} 与
+     * {@code disposer:userId:{userId}}），这是与 {@code updateEnterprise} 的关键区别 ——
+     * 后者只清 userId 维度，公开详情要等 TTL。管理端审核必须两个维度都清，
+     * 否则管理员点了"通过"、企业端却仍然看到"待审核"。
+     * <p>
+     * 注意：入参 {@code id} 是<b>处置企业表的主键</b>，绝不会被解释为产生企业ID；
+     * 本方法<b>不做权限校验</b>，调用方（管理端）必须先通过 ADMIN 鉴权。
+     * <p>
+     * 注意：审核结论是<b>直接覆盖写</b> {@code auditStatus}，重复调用幂等；
+     * 企业端之后再次提交资料会把状态重置回待审(0)，这属于预期行为。
+     *
+     * @param id     处置企业ID（t_disposer_enterprise 主键）
+     *               —— 不可为 null；不存在（或已逻辑删除）时返回 false，不抛异常
+     * @param status 目标审核状态
+     *               —— 只应传 {@link AuditStatusEnum#APPROVED} 或 {@link AuditStatusEnum#REJECTED}
+     * @return {@code true} 表示企业存在且已更新；{@code false} 表示企业不存在（未做任何写入，也不会清缓存）
+     */
+    boolean auditEnterprise(Long id, AuditStatusEnum status);
 }

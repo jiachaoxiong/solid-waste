@@ -161,7 +161,8 @@ function showDetail(row) {
 async function handleApprove(row) {
   try {
     await ElMessageBox.confirm('确认通过该企业审核？', '提示', { type: 'info' })
-    await approveEnterprise(row.id)
+    // 必须把 row.type 一起传：两表主键各自自增，同 id 可能是另一类的企业
+    await approveEnterprise(row.type, row.id)
     ElMessage.success('已通过审核')
     loadData()
   } catch (e) { /* cancelled */ }
@@ -180,7 +181,8 @@ async function doReject() {
   }
   rejecting.value = true
   try {
-    await rejectEnterprise(rejectTarget.value.id, rejectReason.value)
+    // 同样必须带 type —— 驳回也需要精确定位到「哪一张表的哪一个 id」
+    await rejectEnterprise(rejectTarget.value.type, rejectTarget.value.id, rejectReason.value)
     ElMessage.success('已驳回')
     rejectVisible.value = false
     loadData()

@@ -3,11 +3,15 @@ package com.solidwaste.enterprise.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.DisposerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.service.DisposerEnterpriseService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -38,19 +42,38 @@ import org.springframework.transaction.annotation.Transactional;
  * <b>缓存的三条铁律</b>：
  * <ol>
  *   <li>缓存名统一为 {@code enterprise}，键由 SpEL 拼出，修改键表达式必须同步修改
- *       {@code @CacheEvict}，否则会出现"改了资料却永远读旧值"。</li>
- *   <li>本类的 {@code @CacheEvict} <b>只清 userId 维度</b>；按 id 的公开查询缓存依赖 TTL 过期。</li>
+ *       {@code @CacheEvict} 与 {@link #evictDisposerCaches}，否则会出现"改了资料却永远读旧值"。</li>
+ *   <li>{@code updateEnterprise}（企业自己改资料）<b>只清 userId 维度</b>，按 id 的公开查询缓存依赖 TTL；
+ *       而 {@code auditEnterprise}（管理端审核）<b>两个维度都清</b> ——
+ *       审核结论必须让企业端与公开详情页立刻可见，不能等 TTL。</li>
  *   <li>抛异常时不会写入缓存，因此"资料未完善"不会被缓存成空值。</li>
  * </ol>
  * <p>
  * <b>注意</b>：{@code @CacheEvict} 与 {@code @Transactional} 同时存在时，清缓存发生在事务提交<b>之前</b>，
  * 极端并发下仍可能读到旧值并被重新缓存（除非配置了事务感知的 CacheManager），日常场景可忽略。
+ * {@code auditEnterprise} 刻意<b>不加事务</b>，让清缓存落在写库提交之后，规避这个问题。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DisposerEnterpriseServiceImpl implements DisposerEnterpriseService {
 
+    /** 本类使用的缓存区域名 —— 与注解中的 {@code value} 必须保持一致 */
+    private static final String ENTERPRISE_CACHE_NAME = "enterprise";
+    /** 「按企业ID查询」的缓存键前缀 —— 对应 {@code @Cacheable} 中 {@code 'disposer:id:' + #id} */
+    private static final String KEY_DISPOSER_ID_PREFIX = "disposer:id:";
+    /** 「按用户ID查询」的缓存键前缀 —— 对应 {@code 'disposer:userId:' + #userId} */
+    private static final String KEY_DISPOSER_USER_ID_PREFIX = "disposer:userId:";
+
     private final DisposerEnterpriseMapper disposerMapper;
+
+    /**
+     * Spring 缓存管理器，用于在审核后<b>编程式</b>清除多维度缓存
+     * <p>
+     * 之所以需要它：审核要清的 {@code disposer:userId:{userId}} 里的 userId
+     * 不在方法入参中（只能从查出来的实体上取），无法用 {@code @CacheEvict} 的 SpEL 表达。
+     */
+    private final CacheManager cacheManager;
 
     /**
      * 根据用户ID获取当前处置企业信息（带 Redis 缓存）
@@ -62,8 +85,9 @@ public class DisposerEnterpriseServiceImpl implements DisposerEnterpriseService 
      * 注意：入参是 <b>用户ID</b>（不是企业ID）；缓存是"按用户维度"存的，
      * 若把企业ID当作用户ID传入，不但查不到数据，还会在 Redis 里留下一个永远用不到的键。
      * <p>
-     * 注意：命中缓存时<b>不会</b>执行方法体，因此返回的企业资料可能是审核/停用状态变更前的快照
-     * （管理端审核不经过本类，不清缓存）。
+     * 注意：命中缓存时<b>不会</b>执行方法体，因此返回的企业资料可能落后于数据库。
+     * 管理端审核（{@code auditEnterprise}）会主动清掉本键，审核结论立即可见；
+     * 但企业自己改资料（{@code updateEnterprise}）只清 userId 维度，本键仍要靠 TTL 刷新。
      *
      * @param userId 用户ID
      *                —— 不可为 null；同时作为缓存键的一部分
@@ -142,8 +166,9 @@ public class DisposerEnterpriseServiceImpl implements DisposerEnterpriseService 
      * <p>
      * 注意：入参是 <b>企业ID</b>（实体主键），不是用户ID；本方法不做归属校验，属于公开信息查询。
      * <p>
-     * 注意：企业资料变更（{@code updateEnterprise}）只清除 userId 维度的缓存，
-     * 本键要等 TTL 过期才会刷新 —— 详情页短时间内可能仍显示旧资料，这是"缓存键两个维度"的固有代价。
+     * 注意：企业自己改资料（{@code updateEnterprise}）只清除 userId 维度的缓存，
+     * 本键要等 TTL 过期才会刷新；但<b>管理端审核（{@code auditEnterprise}）会显式清掉本键</b>，
+     * 因此审核结论不会出现"详情页还显示待审核"的情况。
      *
      * @param id 企业ID
      *           —— t_disposer_enterprise 主键，不可为 null；同时作为缓存键的一部分
@@ -161,5 +186,72 @@ public class DisposerEnterpriseServiceImpl implements DisposerEnterpriseService 
             throw new BusinessException("企业不存在");
         }
         return enterprise;
+    }
+
+    /**
+     * 管理端审核处置企业（通过 / 驳回）
+     * <p>
+     * 直接按<b>处置企业表主键</b>定位记录并覆盖写 {@code auditStatus}，不做任何"猜类型"的探测，
+     * 因此不存在"审错企业"的可能（详见接口方法注释中的 id 冲突说明）。
+     * <p>
+     * <b>本方法会清除两个维度的缓存</b>，这是它相对 {@code updateEnterprise} 的关键差异，
+     * 也是本方法<b>必须放在 Service 层</b>的原因 —— 缓存键就在这里定义，
+     * 清缓存与写缓存放在同一个文件里，改键时不会漏改（见类注释"缓存的三条铁律"）。
+     * <p>
+     * <b>为什么要清两个维度</b>：{@code disposer:id:{id}} 服务于公开详情页，
+     * {@code disposer:userId:{userId}} 服务于企业端"我的资料"页。
+     * 只清其中一个，就会出现"管理员点了通过、某一侧仍显示待审核"。
+     * 这里的 {@code userId} 只能从查出来的实体上取（方法入参里没有），
+     * 因此无法用 {@code @CacheEvict} 的 SpEL 静态表达，只能显式编程清除。
+     * <p>
+     * <b>为什么不加 @Transactional</b>：只有"一次查询 + 一次更新"，
+     * {@code updateById} 单语句本身原子；不开启事务可让写库立即提交，
+     * 于是下面的清缓存发生在<b>提交之后</b>，避免"事务尚可能回滚、缓存却已清空"的窗口
+     * （若将来加上 {@code @Transactional}，请改用事务提交后再清缓存的写法）。
+     *
+     * @param id     处置企业ID（t_disposer_enterprise 主键）
+     * @param status 目标审核状态（APPROVED / REJECTED）
+     * @return {@code true} 表示企业存在且已更新；{@code false} 表示企业不存在（未写入、也未清缓存）
+     */
+    @Override
+    public boolean auditEnterprise(Long id, AuditStatusEnum status) {
+        // selectById 自带逻辑删除条件：已删除的企业视为"不存在"，不会被审核
+        DisposerEnterprise enterprise = disposerMapper.selectById(id);
+        if (enterprise == null) {
+            // 返回 false 而不是抛异常：企业可能刚被删除，属于正常业务分支，不是系统错误
+            return false;
+        }
+        // 用枚举 code 而非字面量，避免状态码含义变更时遗漏此处
+        enterprise.setAuditStatus(status.getCode());
+        disposerMapper.updateById(enterprise);
+
+        // 写库之后立即清掉两个维度的缓存，保证管理员看到"已通过"时企业端也立刻能读到新状态
+        evictDisposerCaches(enterprise);
+        return true;
+    }
+
+    /**
+     * 清除某个处置企业的两个维度缓存
+     * <p>
+     * <b>键格式必须与上面 {@code @Cacheable} / {@code @CacheEvict} 的 SpEL 完全一致</b>
+     * （{@code disposer:id:} 与 {@code disposer:userId:}），
+     * 否则缓存不会被真正清掉，而且<b>不会报任何错</b> —— 只会静默地继续返回旧数据。
+     * 改动缓存键表达式时，务必同步改这里。
+     *
+     * @param enterprise 已被写库的处置企业实体（需要其中的 id 与 userId 才能拼出两个键）
+     */
+    private void evictDisposerCaches(DisposerEnterprise enterprise) {
+        Cache cache = cacheManager.getCache(ENTERPRISE_CACHE_NAME);
+        if (cache == null) {
+            // 缓存未启用（例如某些测试上下文没有配置 CacheManager）时只是降级为"读库"，
+            // 业务结果依然正确，因此记 warn 而不是抛异常中断审核
+            log.warn("缓存区域 {} 不存在，已跳过处置企业缓存清除: id={}", ENTERPRISE_CACHE_NAME, enterprise.getId());
+            return;
+        }
+        cache.evict(KEY_DISPOSER_ID_PREFIX + enterprise.getId());
+        // userId 可能为空（历史脏数据/未绑定账号）：拼出 null 键去清只会留下垃圾操作，直接跳过
+        if (enterprise.getUserId() != null) {
+            cache.evict(KEY_DISPOSER_USER_ID_PREFIX + enterprise.getUserId());
+        }
     }
 }

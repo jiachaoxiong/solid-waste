@@ -2,6 +2,7 @@ package com.solidwaste.enterprise.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.enterprise.dto.DisposerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
@@ -14,6 +15,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 
 import java.math.BigDecimal;
 
@@ -44,6 +47,15 @@ class DisposerEnterpriseServiceImplTest {
     /** 处置企业 Mapper */
     @Mock
     private DisposerEnterpriseMapper disposerMapper;
+
+    /**
+     * Spring 缓存管理器 —— 审核后需要编程式清缓存，因此本类依赖它
+     * <p>
+     * 只有审核相关的测试会 stub 它；其余测试不使用，也不会因此失败
+     * （未使用的 mock 对象是允许的，未被使用的 <b>stubbing</b> 才会被严格模式判为失败）。
+     */
+    @Mock
+    private CacheManager cacheManager;
 
     /** 被测试的处置企业服务实现 */
     @InjectMocks
@@ -211,8 +223,109 @@ class DisposerEnterpriseServiceImplTest {
         }
     }
 
-    // ==================== 辅助方法 ====================
+    @Nested
+    @DisplayName("管理端审核处置企业 auditEnterprise()")
+    class AuditEnterprise {
 
+        /**
+         * 测试：审核通过时，状态被覆盖写为「已通过」，且<b>两个维度</b>的缓存都被清掉
+         * <p>
+         * 这是缓存缺陷的核心回归用例：只清 userId 维度会让公开详情页一直显示待审核。
+         */
+        @Test
+        @DisplayName("审核通过 - 写入状态1 且同时清除 id / userId 两个维度的缓存")
+        void shouldApproveAndEvictBothCacheDimensions() {
+            Cache cache = mock(Cache.class);
+            when(disposerMapper.selectById(1L)).thenReturn(testEnterprise);
+            when(cacheManager.getCache("enterprise")).thenReturn(cache);
+
+            boolean audited = disposerService.auditEnterprise(1L, AuditStatusEnum.APPROVED);
+
+            assertThat(audited).isTrue();
+            // 状态被覆盖写为 1（已通过）
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getAuditStatus()).isEqualTo(AuditStatusEnum.APPROVED.getCode());
+            // 两个维度的缓存都必须清：testEnterprise 的 id=1、userId=200
+            verify(cache).evict("disposer:id:1");
+            verify(cache).evict("disposer:userId:200");
+        }
+
+        /**
+         * 测试：审核驳回同样清两个维度（驳回也是审核结论，企业端必须立刻看到）
+         */
+        @Test
+        @DisplayName("审核驳回 - 写入状态2 且同样清除两个维度的缓存")
+        void shouldRejectAndEvictBothCacheDimensions() {
+            Cache cache = mock(Cache.class);
+            when(disposerMapper.selectById(1L)).thenReturn(testEnterprise);
+            when(cacheManager.getCache("enterprise")).thenReturn(cache);
+
+            boolean audited = disposerService.auditEnterprise(1L, AuditStatusEnum.REJECTED);
+
+            assertThat(audited).isTrue();
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getAuditStatus()).isEqualTo(AuditStatusEnum.REJECTED.getCode());
+            verify(cache).evict("disposer:id:1");
+            verify(cache).evict("disposer:userId:200");
+        }
+
+        /**
+         * 测试：企业不存在时返回 false，<b>不写库也不清缓存</b>
+         * <p>
+         * 用返回值而不是异常表达"不存在"，是为了让 Controller 保持
+         * 「HTTP 200 + message=企业不存在」的既有契约。
+         */
+        @Test
+        @DisplayName("企业不存在 - 返回 false 且不写库、不清缓存")
+        void shouldReturnFalseAndTouchNothingWhenNotFound() {
+            when(disposerMapper.selectById(999L)).thenReturn(null);
+
+            boolean audited = disposerService.auditEnterprise(999L, AuditStatusEnum.APPROVED);
+
+            assertThat(audited).isFalse();
+            verify(disposerMapper, never()).updateById(any(DisposerEnterprise.class));
+            // 不存在就没必要动缓存；也确保不会去 getCache 之后再清一个不存在的键
+            verify(cacheManager, never()).getCache(anyString());
+        }
+
+        /**
+         * 测试：实体没有绑定 userId（历史脏数据）时只清 id 维度，不能拼出 "null" 键
+         */
+        @Test
+        @DisplayName("userId 为空 - 只清 id 维度，不生成 null 缓存键")
+        void shouldOnlyEvictIdDimensionWhenUserIdIsNull() {
+            testEnterprise.setUserId(null);
+            Cache cache = mock(Cache.class);
+            when(disposerMapper.selectById(1L)).thenReturn(testEnterprise);
+            when(cacheManager.getCache("enterprise")).thenReturn(cache);
+
+            disposerService.auditEnterprise(1L, AuditStatusEnum.APPROVED);
+
+            verify(cache).evict("disposer:id:1");
+            verify(cache, never()).evict("disposer:userId:null");
+        }
+
+        /**
+         * 测试：缓存区域不可用时降级为"只写库"，不能因为清缓存失败而让审核整体失败
+         * <p>
+         * 审核结果已经落库，此时抛异常会让管理员以为操作失败，是更糟的结果。
+         */
+        @Test
+        @DisplayName("缓存区域缺失 - 审核仍然成功，不抛异常")
+        void shouldStillSucceedWhenCacheRegionMissing() {
+            when(disposerMapper.selectById(1L)).thenReturn(testEnterprise);
+            when(cacheManager.getCache("enterprise")).thenReturn(null);
+
+            boolean audited = disposerService.auditEnterprise(1L, AuditStatusEnum.APPROVED);
+
+            assertThat(audited).isTrue();
+            verify(disposerMapper).updateById(any(DisposerEnterprise.class));
+        }
+    }
+
+    // ==================== 辅助方法 ====================
     /**
      * 构建测试用的处置企业 DTO
      *
