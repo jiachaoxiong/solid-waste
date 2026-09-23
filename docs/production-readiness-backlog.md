@@ -375,6 +375,52 @@
 
 ---
 
+## 注释补全过程中发现的缺陷（2026-09-23）
+
+为全部 100 个主代码类补充注释时（提交 `4327ea0`），逐类阅读代码发现了下列问题。
+**均未修改代码**，仅记录在此，按影响排序。
+
+### P0 —— 功能完全不可用
+
+| # | 问题 | 证据与说明 |
+| --- | --- | --- |
+| 1 | **`AiConfig#qwenEmbeddingApi` 顶掉自动装配的 `OpenAiApi`** | 该 Bean 声明类型是 `OpenAiApi`，而 Spring AI 的 `OpenAiChatAutoConfiguration.openAiApi()` 带 `@ConditionalOnMissingBean`（按类型）→ 自动装配退让。结果 `OpenAiChatModel` 拿到的是**指向阿里云 base-url + `QWEN_API_KEY`** 的客户端，模型名却仍是 `deepseek-v4-flash`，**AI 智能客服必然失败**。<br>**实证**：调用日志中的 401 来自 `help.aliyun.com/zh/model-studio/error-code`，而非 `api.deepseek.com`。<br>**修法**：去掉该 Bean，在 `embeddingModel()` 内直接构造 `OpenAiApi` 实例 —— 容器中不再有第二个同类型 Bean，自动装配即可恢复。 |
+
+### P1 —— 数据正确性 / 安全
+
+| # | 问题 | 证据 |
+| --- | --- | --- |
+| 2 | 固废市场的**数量区间筛选完全未生效** | `grep minQuantity\|maxQuantity` 全项目仅命中 DTO 字段声明与两行注释，无任何过滤逻辑 |
+| 3 | AI 回答的**引用来源恒为空** | `ChatServiceImpl#extractSources` 从每个 `Generation` 的 metadata 读取，而 advisor 实际把检索结果写在 **ChatResponse 级** metadata |
+| 4 | **处置企业永远无法被审核** | `AdminEnterpriseController.approve/reject` 先查产生企业表并立即 return，两表 id 相同时处置企业那条不可达（需前端传 type 才能区分） |
+| 5 | 公开接口**未脱敏返回企业联系电话** | `PublicEnterpriseController` 的 `/{type}/{id}` 与 `WasteController#publicDetail` 均返回 `contactPhone` |
+| 6 | 已下架固废仍可**通过 URL 枚举查看详情** | `publicDetail` 无鉴权且不校验 `status` |
+| 7 | 登录限流可被**大小写变换绕过** | 限流按用户名字符串精确计数，而数据库排序规则不区分大小写（`Admin` / `admin` 各记一份） |
+
+### P2 —— 健壮性与一致性
+
+| # | 问题 |
+| --- | --- |
+| 8 | `WasteServiceImpl.update/offline` 只校验归属不校验状态，已被接单（status=2/3）的固废仍可修改或下架 |
+| 9 | `RedisRateLimiter` 的 INCR 与 EXPIRE 非原子，两步之间失败会留下**永不过期**的 key |
+| 10 | `RegionEnum.getProvinceByCity` 双向模糊匹配依赖枚举声明顺序；传入 null 会 NPE |
+| 11 | `KnowledgeServiceImpl.uploadDocument` 的失败分支形同虚设（只捕获 `IOException`，且 `@Transactional` 会把「失败」状态一并回滚） |
+| 12 | `JacksonConfig` 用 `builder.modules(...)` 会**整体替换**模块列表并关闭自动探测，静默丢弃 Boot 注入的 `ParameterNamesModule`（新增 record / 不可变 DTO 时会反序列化失败） |
+| 13 | `CorsConfig` 的 `CorsFilter` 无 `@Order`，而 Security 过滤器链 order = -100 更早执行；跨域预检请求存在被 401 拦截的风险（**未实测**） |
+| 14 | `/api/auth/current` 在 token 无效或缺失时返回 **500 而非 401**（该路径整体在白名单内，走不到安全框架的认证失败处理） |
+| 15 | `RegisterDTO.enterpriseName` 从未被使用，注册不创建企业记录，返回的 `enterpriseId` 恒为 null |
+| 16 | `WasteQueryDTO.producerId` / `region` 为死字段，服务层完全不读取 |
+| 17 | 两个实体类的原有注释把父类字段误写为 `isDeleted`（实际是 `deleted`）；注释补全时按事实描述，但未改写原句 |
+
+### 已实测证伪的怀疑
+
+| 怀疑 | 实测结果 |
+| --- | --- |
+| `BaseEntity.deleted` 无默认值会导致 `@TableLogic` 漏行 | **不成立** —— 10 张表的 `deleted` 列全部为 `DEFAULT 0` |
+| `statistics` 的地区统计因硬编码简称而失效 | **不成立** —— 库中 `province` 实际存的就是简称（北京/天津/河北），简称匹配 13/13 |
+
+---
+
 ## 复核记录：对有疑问条目的实测结论
 
 整理本清单时对可疑条目做了实测，以下更正了**此前审计中的错误结论**，避免账本失真：
