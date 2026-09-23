@@ -391,7 +391,7 @@
 | # | 问题 | 证据 |
 | --- | --- | --- |
 | 2 | 固废市场的**数量区间筛选完全未生效** | `grep minQuantity\|maxQuantity` 全项目仅命中 DTO 字段声明与两行注释，无任何过滤逻辑 |
-| 3 | AI 回答的**引用来源恒为空** | `ChatServiceImpl#extractSources` 从每个 `Generation` 的 metadata 读取，而 advisor 实际把检索结果写在 **ChatResponse 级** metadata |
+| 3 | AI 回答的**引用来源恒为空**（✅ 已实测确认） | 实测：完整 RAG 对话返回 200、回答正确引用了知识库内容，但 `sources` 恒为空数组 —— 说明**检索本身成功、只是提取时读错了层级**。`ChatServiceImpl#extractSources` 从每个 `Generation` 的 metadata 读取，而 advisor 实际把检索结果写在 **ChatResponse 级** metadata。修复成本很低（改一处取值层级），但影响所有「参考来源」展示 |
 | 4 | **处置企业永远无法被审核** | `AdminEnterpriseController.approve/reject` 先查产生企业表并立即 return，两表 id 相同时处置企业那条不可达（需前端传 type 才能区分） |
 | 5 | 公开接口**未脱敏返回企业联系电话** | `PublicEnterpriseController` 的 `/{type}/{id}` 与 `WasteController#publicDetail` 均返回 `contactPhone` |
 | 6 | 已下架固废仍可**通过 URL 枚举查看详情** | `publicDetail` 无鉴权且不校验 `status` |
