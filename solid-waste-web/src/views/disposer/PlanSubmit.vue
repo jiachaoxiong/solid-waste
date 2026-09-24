@@ -30,12 +30,12 @@
             <el-option label="资源化处理" value="资源化处理" />
           </el-select>
         </el-form-item>
-        <el-form-item label="可处置量(吨)" prop="capacity">
-          <el-input-number v-model="form.capacity" :min="0.1" :max="maxCapacity" :precision="2" style="width:100%" />
+        <el-form-item label="可处置量(吨)" prop="agreedQuantity">
+          <el-input-number v-model="form.agreedQuantity" :min="0.1" :max="maxCapacity" :precision="2" style="width:100%" />
           <span v-if="wasteInfo" class="hint">不超过固废总量 {{ maxCapacity }} 吨</span>
         </el-form-item>
-        <el-form-item label="报价(元/吨)" prop="price">
-          <el-input-number v-model="form.price" :min="0" :precision="2" style="width:100%" placeholder="请输入处置单价" />
+        <el-form-item label="报价(元/吨)" prop="quotedPrice">
+          <el-input-number v-model="form.quotedPrice" :min="0" :precision="2" style="width:100%" placeholder="请输入处置单价" />
         </el-form-item>
         <el-form-item label="方案内容" prop="planContent">
           <el-input v-model="form.planContent" type="textarea" :rows="5" placeholder="请输入详细的处置方案内容，包括处置工艺、技术路线、预计周期等" />
@@ -85,15 +85,25 @@ const submitting = ref(false)
 /** 目标固废信息（只读展示） */
 const wasteInfo = ref(null)
 
-/** 处置方案表单数据 */
+/**
+ * 处置方案表单数据
+ *
+ * <b>字段名必须与后端 `DisposalPlanDTO` 完全一致</b> —— 请求体按字段名反序列化，
+ * 对不上的字段不会报错，只会安静地变成 null。这里曾经用的是 `capacity` / `price`，
+ * 后端收到的是 `agreedQuantity = null` / `quotedPrice = null`，
+ * 于是**明明填了数字却一直提示「处置量不能为空」**。
+ *
+ * 遗留（待决策）：`estimatedDays`（预计周期）与 `remark`（备注）在后端 DTO 里
+ * **没有对应字段**，填了不会落库（与「企业信息」页的 `description` 同类问题）。
+ */
 const form = reactive({
   wasteId: null,          // 固废 ID
   disposalMethod: '',     // 处置方式
-  capacity: null,         // 可处置量(吨)
-  price: null,            // 报价(元/吨)
+  agreedQuantity: null,   // 约定处置量(吨) —— 对应后端 agreedQuantity
+  quotedPrice: null,      // 报价(元/吨)     —— 对应后端 quotedPrice
   planContent: '',        // 方案详细内容
-  estimatedDays: null,    // 预计周期(天)
-  remark: ''              // 备注
+  estimatedDays: null,    // 预计周期(天) —— 后端无对应字段，暂不落库
+  remark: ''              // 备注        —— 后端无对应字段，暂不落库
 })
 
 /**
@@ -113,8 +123,8 @@ const maxCapacity = computed(() => wasteInfo.value?.quantity ?? undefined)
 
 const rules = {
   disposalMethod: [{ required: true, message: '请选择处置方式', trigger: 'change' }],
-  capacity: [{ required: true, message: '请输入可处置量', trigger: 'blur' }],
-  price: [{ required: true, message: '请输入报价', trigger: 'blur' }],
+  agreedQuantity: [{ required: true, message: '请输入可处置量', trigger: 'blur' }],
+  quotedPrice: [{ required: true, message: '请输入报价', trigger: 'blur' }],
   planContent: [{ required: true, message: '请输入方案内容', trigger: 'blur' }],
   estimatedDays: [{ required: true, message: '请输入预计周期', trigger: 'blur' }]
 }
@@ -124,7 +134,7 @@ onMounted(async () => {
     const res = await getWasteDetail(route.params.wasteId)
     wasteInfo.value = res.data
     form.wasteId = res.data.id
-    form.capacity = res.data.quantity
+    form.agreedQuantity = res.data.quantity
   } catch (e) { /* ignore */ }
 })
 

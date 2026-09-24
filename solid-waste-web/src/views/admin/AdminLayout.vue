@@ -105,7 +105,10 @@ function handleCmd(command) {
 .logo-text { font-size: 15px; color: #fff; font-weight: 600; }
 .logo-icon { font-size: 22px; }
 .sidebar-menu { border-right: none; flex: 1; }
-.sidebar-menu .el-menu-item.is-active { background-color: rgba(255, 255, 255, 0.08) !important; border-left: 3px solid var(--color-primary); }
+/* 当前栏目高亮 —— 与产生/处置企业端保持一致：实心主色块 + 白色加粗文字，并覆盖 :hover */
+.sidebar-menu .el-menu-item.is-active,
+.sidebar-menu .el-menu-item.is-active:hover,
+.sidebar-menu .el-menu-item.is-active:focus { background-color: var(--color-primary) !important; color: #fff !important; font-weight: 600; }
 .collapse-btn { height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--sidebar-text); border-top: 1px solid rgba(255, 255, 255, 0.08); transition: background 0.15s ease; }
 .collapse-btn:hover { background: var(--sidebar-hover); }
 .topbar { background: #fff; box-shadow: var(--shadow-sm); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; height: 56px; }

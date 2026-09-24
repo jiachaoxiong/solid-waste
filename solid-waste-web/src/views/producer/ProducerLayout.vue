@@ -136,9 +136,17 @@ function handleCmd(command) {
 .logo-text { font-size: 15px; color: #fff; font-weight: 600; }
 .logo-icon { font-size: 22px; }
 .sidebar-menu { border-right: none; flex: 1; }
-.sidebar-menu .el-menu-item.is-active {
-  background-color: rgba(255, 255, 255, 0.08) !important;
-  border-left: 3px solid var(--color-primary);
+/*
+ * 当前栏目高亮 —— 与处置企业端保持一致：
+ * 实心主色块 + 白色加粗文字（原先的 rgba(255,255,255,0.08) 在深绿侧边栏上几乎看不出来）。
+ * 必须同时覆盖 :hover，否则鼠标移上去背景会被 hover 顶掉，像"选中丢失"。
+ */
+.sidebar-menu .el-menu-item.is-active,
+.sidebar-menu .el-menu-item.is-active:hover,
+.sidebar-menu .el-menu-item.is-active:focus {
+  background-color: var(--color-primary) !important;
+  color: #fff !important;
+  font-weight: 600;
 }
 .collapse-btn {
   height: 44px;

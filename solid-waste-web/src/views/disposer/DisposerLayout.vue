@@ -95,8 +95,25 @@ const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-/** 当前激活的菜单项 */
-const activeMenu = computed(() => route.path)
+/**
+ * 子页面 → 所属菜单项
+ *
+ * 「提交处置方案」(/disposer/plan/:wasteId) 与「运输路线」(/disposer/route/:orderId)
+ * 这两个页面**不在侧边栏里**，直接用 route.path 去匹配菜单 index 会一个都不高亮，
+ * 用户就看不出自己当前在哪个栏目。这里把它们归到语义上的父栏目。
+ *
+ * 注意前缀都带结尾斜杠：'/disposer/plans' 不会被 '/disposer/plan/' 误匹配。
+ */
+const SUB_PAGE_MENU = [
+  { prefix: '/disposer/plan/', menu: '/disposer/plans' },    // 提交方案属于「处置方案」
+  { prefix: '/disposer/route/', menu: '/disposer/orders' }   // 运输路线属于「处置订单」
+]
+
+/** 当前激活的菜单项 —— 子页面回退到其父栏目，其余按路径精确匹配 */
+const activeMenu = computed(() => {
+  const hit = SUB_PAGE_MENU.find((m) => route.path.startsWith(m.prefix))
+  return hit ? hit.menu : route.path
+})
 
 /** 侧边栏宽度 —— 折叠时 64px，展开时 220px */
 const sidebarWidth = computed(() => appStore.sidebarCollapsed ? '64px' : '220px')
@@ -118,7 +135,19 @@ function handleCmd(command) {
 .logo-text { font-size: 15px; color: #fff; font-weight: 600; }
 .logo-icon { font-size: 22px; }
 .sidebar-menu { border-right: none; flex: 1; }
-.sidebar-menu .el-menu-item.is-active { background-color: rgba(255, 255, 255, 0.08) !important; border-left: 3px solid var(--color-primary); }
+/*
+ * 当前栏目高亮
+ * 原先只有 rgba(255,255,255,0.08) 的浅色背景 + 3px 左边框，在深绿侧边栏上几乎看不出来。
+ * 改为实心主色块 + 白色加粗文字，与其它栏目形成明确区分。
+ * 必须同时覆盖 :hover —— 否则鼠标移到当前项上时背景会被 hover 样式顶掉，看起来像"选中丢失"。
+ */
+.sidebar-menu .el-menu-item.is-active,
+.sidebar-menu .el-menu-item.is-active:hover,
+.sidebar-menu .el-menu-item.is-active:focus {
+  background-color: var(--color-primary) !important;
+  color: #fff !important;
+  font-weight: 600;
+}
 .collapse-btn { height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--sidebar-text); border-top: 1px solid rgba(255, 255, 255, 0.08); transition: background 0.15s ease; }
 .collapse-btn:hover { background: var(--sidebar-hover); }
 .topbar { background: #fff; box-shadow: var(--shadow-sm); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; height: 56px; }
