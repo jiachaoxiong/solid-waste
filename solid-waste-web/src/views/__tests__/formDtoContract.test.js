@@ -45,23 +45,44 @@ vi.mock('element-plus', async (importOriginal) => {
 /** 各页面用到的 API 全部打桩：本测试只关心"发出去的 payload 长什么样" */
 vi.mock('@/api/producer', () => ({
   getEnterpriseInfo: vi.fn(),
-  updateEnterprise: vi.fn(() => Promise.resolve({}))
+  updateEnterprise: vi.fn(() => Promise.resolve({})),
+  getMyWaste: vi.fn(() => Promise.resolve({ data: { records: [], total: 0 } })),
+  updateWaste: vi.fn(() => Promise.resolve({})),
+  offlineWaste: vi.fn(() => Promise.resolve({}))
 }))
 vi.mock('@/api/disposer', () => ({
   getEnterpriseInfo: vi.fn(),
   updateEnterprise: vi.fn(() => Promise.resolve({})),
-  submitPlan: vi.fn(() => Promise.resolve({}))
+  submitPlan: vi.fn(() => Promise.resolve({})),
+  getProducts: vi.fn(() => Promise.resolve({ data: [] })),
+  addProduct: vi.fn(() => Promise.resolve({})),
+  updateProduct: vi.fn(() => Promise.resolve({})),
+  deleteProduct: vi.fn(() => Promise.resolve({}))
 }))
 vi.mock('@/api/public', () => ({
   getWasteDetail: vi.fn(() => Promise.resolve({ data: {} }))
 }))
 
-import { getEnterpriseInfo as getProducerInfo, updateEnterprise as updateProducer } from '@/api/producer'
-import { getEnterpriseInfo as getDisposerInfo, updateEnterprise as updateDisposer, submitPlan } from '@/api/disposer'
+import {
+  getEnterpriseInfo as getProducerInfo,
+  updateEnterprise as updateProducer,
+  getMyWaste,
+  updateWaste
+} from '@/api/producer'
+import {
+  getEnterpriseInfo as getDisposerInfo,
+  updateEnterprise as updateDisposer,
+  submitPlan,
+  addProduct,
+  updateProduct,
+  getProducts
+} from '@/api/disposer'
 import { getWasteDetail } from '@/api/public'
 import ProducerMyEnterprise from '@/views/producer/MyEnterprise.vue'
 import DisposerMyEnterprise from '@/views/disposer/MyEnterprise.vue'
 import PlanSubmit from '@/views/disposer/PlanSubmit.vue'
+import MyWaste from '@/views/producer/MyWaste.vue'
+import MyProducts from '@/views/disposer/MyProducts.vue'
 
 /**
  * 各 DTO 源文件相对本测试文件的路径
@@ -75,7 +96,11 @@ const DTO_PATHS = {
   disposerEnterprise:
     '../../../../solid-waste-enterprise/src/main/java/com/solidwaste/enterprise/dto/DisposerEnterpriseDTO.java',
   disposalPlan:
-    '../../../../solid-waste-disposal/src/main/java/com/solidwaste/disposal/dto/DisposalPlanDTO.java'
+    '../../../../solid-waste-disposal/src/main/java/com/solidwaste/disposal/dto/DisposalPlanDTO.java',
+  wastePublish:
+    '../../../../solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WastePublishDTO.java',
+  disposalProduct:
+    '../../../../solid-waste-disposal/src/main/java/com/solidwaste/disposal/dto/DisposalProductDTO.java'
 }
 
 /**
@@ -105,6 +130,8 @@ function parseDtoFields(relativePath) {
 const producerDto = parseDtoFields(DTO_PATHS.producerEnterprise)
 const disposerDto = parseDtoFields(DTO_PATHS.disposerEnterprise)
 const planDto = parseDtoFields(DTO_PATHS.disposalPlan)
+const wastePublishDto = parseDtoFields(DTO_PATHS.wastePublish)
+const productDto = parseDtoFields(DTO_PATHS.disposalProduct)
 
 /** 页面挂载 + 等待 onMounted 里的列表加载完成 */
 async function mountForm(component, getInfo, responseData) {
@@ -150,6 +177,8 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       expect(producerDto.all.length).toBeGreaterThan(5)
       expect(disposerDto.all.length).toBeGreaterThan(5)
       expect(planDto.all.length).toBeGreaterThan(3)
+      expect(wastePublishDto.all.length).toBeGreaterThan(5)
+      expect(productDto.all.length).toBeGreaterThan(2)
       expect(producerDto.required).toEqual(
         expect.arrayContaining(['enterpriseName', 'contactPerson', 'contactPhone'])
       )
@@ -387,6 +416,136 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
         (k) => !planDto.all.includes(k) && !pendingDecision.includes(k)
       )
       expect(unknown, `这些字段后端不认识、会被静默丢弃：${unknown.join(', ')}`).toEqual([])
+    })
+  })
+
+  describe('我的固废→编辑 MyWaste.vue', () => {
+    /** 列表接口返回的是固废实体（queryByProducer 的返回类型就是 WasteInfo） */
+    const wasteRow = {
+      id: 22,
+      wasteName: '钢渣',
+      categoryId: 1,
+      quantity: 1,
+      storageAddress: '北京市海淀区',
+      status: 1,
+      publishTime: '2026-09-23 23:54:25'
+    }
+
+    /** 挂载 → 点「编辑」打开弹窗 → 点「保存」 */
+    async function mountAndSave() {
+      getMyWaste.mockResolvedValue({ data: { records: [wasteRow], total: 1 } })
+      const wrapper = mount(MyWaste, { global: { plugins: [ElementPlus, createPinia()] } })
+      await flushPromises()
+
+      const editBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '编辑')
+      expect(editBtn.length, '应能找到「编辑」按钮').toBeGreaterThan(0)
+      await editBtn[0].trigger('click')
+      await flushPromises()
+
+      const saveBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '保存')
+      expect(saveBtn.length, '应能找到弹窗里的「保存」按钮').toBeGreaterThan(0)
+      await saveBtn[0].trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('保存修改时必填字段齐全（原缺陷：完全没有 categoryId，必定 400）', async () => {
+      await mountAndSave()
+
+      const payload = capturedPayload(updateWaste)
+      for (const field of wastePublishDto.required) {
+        expect(payload[field], `必填字段 ${field} 必须出现在请求体中且非空`).toBeTruthy()
+      }
+      // 直接盯住当初缺失的那一项
+      expect(payload.categoryId).toBe(1)
+      expect(payload.wasteName).toBe('钢渣')
+    })
+
+    it('请求体里不得出现 DTO 不认识的字段（id 已改为走路径变量）', async () => {
+      await mountAndSave()
+
+      const payload = capturedPayload(updateWaste)
+      // 备注在后端既无字段也无列，属待决策项
+      const pendingDecision = ['description']
+      const unknown = Object.keys(payload).filter(
+        (k) => !wastePublishDto.all.includes(k) && !pendingDecision.includes(k)
+      )
+      expect(unknown, `这些字段后端不认识、会被静默丢弃：${unknown.join(', ')}`).toEqual([])
+      // id 必须只在 URL 里，不能混进请求体
+      expect(payload.id).toBeUndefined()
+    })
+  })
+
+  describe('再生产品 MyProducts.vue', () => {
+    /** 列表接口返回 DisposalProduct 实体 */
+    const productRow = {
+      id: 5,
+      productName: '再生骨料',
+      productDesc: '用于路基垫层',
+      sourceWaste: '建筑垃圾',
+      status: 1,
+      createTime: '2026-09-01 10:00:00'
+    }
+
+    /** 打开「添加产品」弹窗，填必填项后保存 */
+    async function mountAndAdd() {
+      getProducts.mockResolvedValue({ data: [productRow] })
+      const wrapper = mount(MyProducts, { global: { plugins: [ElementPlus, createPinia()] } })
+      await flushPromises()
+
+      const addBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '添加产品')
+      expect(addBtn.length, '应能找到「添加产品」按钮').toBeGreaterThan(0)
+      await addBtn[0].trigger('click')
+      await flushPromises()
+
+      const nameInput = wrapper.find('input[placeholder="请输入产品名称"]')
+      expect(nameInput.exists()).toBe(true)
+      await nameInput.setValue('再生砖')
+
+      const saveBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '保存')
+      await saveBtn[0].trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('新增产品必须发出 productName（原缺陷：发的是 name，必定 400）', async () => {
+      await mountAndAdd()
+
+      const payload = capturedPayload(addProduct)
+      for (const field of productDto.required) {
+        expect(payload[field], `必填字段 ${field} 必须出现在请求体中且非空`).toBeTruthy()
+      }
+      expect(payload.productName).toBe('再生砖')
+    })
+
+    it('请求体里不得出现 DTO 不认识的字段（id 不进请求体）', async () => {
+      await mountAndAdd()
+
+      const payload = capturedPayload(addProduct)
+      const unknown = Object.keys(payload).filter((k) => !productDto.all.includes(k))
+      expect(unknown, `这些字段后端不认识、会被静默丢弃：${unknown.join(', ')}`).toEqual([])
+    })
+
+    it('编辑时把该行数据按 DTO 字段名回填并发回（含 sourceWaste/productDesc）', async () => {
+      getProducts.mockResolvedValue({ data: [productRow] })
+      const wrapper = mount(MyProducts, { global: { plugins: [ElementPlus, createPinia()] } })
+      await flushPromises()
+
+      const editBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '编辑')
+      await editBtn[0].trigger('click')
+      await flushPromises()
+
+      // 回填：名称输入框应显示该行数据
+      expect(wrapper.find('input[placeholder="请输入产品名称"]').element.value).toBe('再生骨料')
+
+      const saveBtn = wrapper.findAll('button').filter((b) => b.text().trim() === '保存')
+      await saveBtn[0].trigger('click')
+      await flushPromises()
+
+      const payload = capturedPayload(updateProduct)
+      expect(payload.productName).toBe('再生骨料')
+      expect(payload.sourceWaste).toBe('建筑垃圾')
+      expect(payload.productDesc).toBe('用于路基垫层')
     })
   })
 })

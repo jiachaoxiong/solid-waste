@@ -86,6 +86,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { publishWaste } from '../../api/producer'
 import { useAuthStore } from '@/stores/useAuthStore'
+import { WASTE_ROOT_CATEGORIES } from '@/constants/wasteCategories'
 import PageHeader from '@/components/PageHeader.vue'
 
 const router = useRouter()
@@ -97,13 +98,8 @@ const formRef = ref(null)
 /** 提交按钮加载状态 */
 const submitting = ref(false)
 
-/** 固废分类列表 */
-const categories = ref([
-  { id: 1, name: '工业固废' },
-  { id: 7, name: '建筑垃圾' },
-  { id: 11, name: '生活垃圾' },
-  { id: 14, name: '危险废物' }
-])
+/** 固废分类列表 —— 与「我的固废」「固废市场」共用同一份常量，避免同一个数组被抄成多份 */
+const categories = ref(WASTE_ROOT_CATEGORIES)
 
 const form = reactive({
   wasteName: '',

@@ -87,6 +87,7 @@
  */
 import { ref, reactive, onMounted } from 'vue'
 import { browseMarket } from '../../api/disposer'
+import { WASTE_ROOT_CATEGORIES } from '@/constants/wasteCategories'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -110,12 +111,7 @@ const filters = reactive({
   keyword: ''
 })
 
-const categories = [
-  { id: 1, name: '工业固废' },
-  { id: 7, name: '建筑垃圾' },
-  { id: 11, name: '生活垃圾' },
-  { id: 14, name: '危险废物' }
-]
+const categories = WASTE_ROOT_CATEGORIES
 
 const cities = ['北京市','天津市','石家庄市','唐山市','保定市','邯郸市','廊坊市','沧州市','邢台市','衡水市','秦皇岛市','张家口市','承德市']
 

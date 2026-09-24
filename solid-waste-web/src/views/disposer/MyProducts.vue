@@ -10,10 +10,9 @@
     <template v-else>
     <el-card style="margin-top:16px">
       <el-table :data="tableData" stripe>
-        <el-table-column prop="name" label="产品名称" min-width="160" />
-        <el-table-column prop="category" label="产品类别" width="120" align="center" />
-        <el-table-column prop="price" label="参考价格(元)" width="120" align="center" />
-        <el-table-column prop="unit" label="单位" width="80" align="center" />
+        <el-table-column prop="productName" label="产品名称" min-width="160" />
+        <el-table-column prop="sourceWaste" label="原料固废" width="140" align="center" />
+        <el-table-column prop="productDesc" label="产品描述" min-width="200" show-overflow-tooltip />
         <el-table-column prop="createTime" label="创建时间" width="180" align="center" />
         <el-table-column label="操作" width="160" fixed="right" align="center">
           <template #default="{ row }">
@@ -28,21 +27,15 @@
 
     <!-- 新增/编辑弹窗 -->
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑产品' : '添加产品'" width="520px">
-      <el-form :model="prodForm" label-width="100px">
-        <el-form-item label="产品名称">
-          <el-input v-model="prodForm.name" placeholder="请输入产品名称" />
+      <el-form :model="prodForm" :rules="rules" ref="formRef" label-width="100px">
+        <el-form-item label="产品名称" prop="productName">
+          <el-input v-model="prodForm.productName" placeholder="请输入产品名称" />
         </el-form-item>
-        <el-form-item label="产品类别">
-          <el-input v-model="prodForm.category" placeholder="如：再生骨料、再生砖" />
+        <el-form-item label="原料固废" prop="sourceWaste">
+          <el-input v-model="prodForm.sourceWaste" placeholder="如：由钢渣、粉煤灰资源化而来" />
         </el-form-item>
-        <el-form-item label="参考价格">
-          <el-input-number v-model="prodForm.price" :min="0" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="单位">
-          <el-input v-model="prodForm.unit" placeholder="如：吨、立方米" />
-        </el-form-item>
-        <el-form-item label="产品描述">
-          <el-input v-model="prodForm.description" type="textarea" :rows="3" placeholder="请输入产品描述" />
+        <el-form-item label="产品描述" prop="productDesc">
+          <el-input v-model="prodForm.productDesc" type="textarea" :rows="3" placeholder="请输入产品描述" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -58,7 +51,19 @@
  * 再生产品管理 —— 处置企业管理再生产品信息
  *
  * 功能：列表展示、新增产品、编辑产品、删除产品
- * 产品字段：名称、类别、参考价格、单位、描述
+ *
+ * <b>字段名必须与后端 `DisposalProductDTO` 对齐</b>（`productName` / `productDesc` /
+ * `sourceWaste` / `images`）：请求体按字段名反序列化，对不上的字段既不报错也不落库。
+ * 这里曾经用 `name` / `category` / `price` / `unit` / `description`，其中
+ * `productName` 缺失直接触发 `@NotBlank`，导致**新增与编辑必定 400「产品名称不能为空」**；
+ * 列表列也读的是不存在的键，整张表恒为空。
+ *
+ * 已移除「产品类别 / 参考价格 / 单位」三个输入与列：`t_disposal_product` 表中
+ * 根本没有这三列（已查 information_schema 确认），它们从上线起就只进不出。
+ * 若确实需要这三个属性，须先加库列（见账本待决策项）。
+ *
+ * 未使用：`images`（产品图片，DTO 里是图片地址的 JSON 数组字符串）目前没有上传入口，
+ * 保持不传 —— 它非必填，不传即为 null。
  */
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -83,10 +88,26 @@ const tableData = ref([])
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 
-/** 产品表单数据 */
+/** 表单引用 —— 用于产品名称的必填校验 */
+const formRef = ref(null)
+
+/**
+ * 产品表单数据 —— 键名必须与 DisposalProductDTO 一致
+ * `id` 仅前端用于区分新增/编辑，请求体里带上它没有任何影响（DTO 无此字段）。
+ */
 const prodForm = reactive({
-  id: null, name: '', category: '', price: null, unit: '', description: ''
+  id: null,
+  productName: '',
+  sourceWaste: '',
+  productDesc: ''
 })
+
+/** 与后端 @NotBlank(message = "产品名称不能为空") 对应的前端校验，避免白跑一次请求 */
+const rules = {
+  productName: [{ required: true, message: '请输入产品名称', trigger: 'blur' }]
+}
+
+const emptyForm = { id: null, productName: '', sourceWaste: '', productDesc: '' }
 
 onMounted(() => { loadData() })
 
@@ -101,24 +122,43 @@ async function loadData() {
 
 function openAdd() {
   isEdit.value = false
-  Object.assign(prodForm, { id: null, name: '', category: '', price: null, unit: '', description: '' })
+  Object.assign(prodForm, emptyForm)
   dialogVisible.value = true
 }
 
 function openEdit(row) {
   isEdit.value = true
-  Object.assign(prodForm, row)
+  // 只取表单需要的字段：直接把整行 assign 进来会把 id/status/createTime 等一并塞进请求体
+  Object.assign(prodForm, {
+    id: row.id,
+    productName: row.productName || '',
+    sourceWaste: row.sourceWaste || '',
+    productDesc: row.productDesc || ''
+  })
   dialogVisible.value = true
 }
 
+/**
+ * 组装请求体：去掉仅前端使用的 `id`
+ * <p>
+ * `id` 走路径变量（编辑）或由服务端生成（新增），`DisposalProductDTO` 里没有这个字段，
+ * 混在请求体里只会成为"后端不认识的键"。
+ */
+function buildPayload() {
+  const { id, ...payload } = prodForm
+  return payload
+}
+
 async function handleSave() {
+  const valid = await formRef.value?.validate().catch(() => false)
+  if (valid === false) return
   saving.value = true
   try {
     if (isEdit.value) {
-      await updateProduct(prodForm.id, prodForm)
+      await updateProduct(prodForm.id, buildPayload())
       ElMessage.success('修改成功')
     } else {
-      await addProduct(authStore.userInfo?.userId, prodForm)
+      await addProduct(authStore.userInfo?.userId, buildPayload())
       ElMessage.success('添加成功')
     }
     dialogVisible.value = false

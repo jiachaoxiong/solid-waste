@@ -49,6 +49,16 @@
         <el-form-item label="固废名称">
           <el-input v-model="editForm.wasteName" />
         </el-form-item>
+        <!--
+          分类是**必填**的：后端 PUT /producer/waste/{id} 复用的是 WastePublishDTO，
+          其中 categoryId 带 @NotNull，不传就必定 400「固废分类不能为空」。
+          本弹窗此前没有这个输入框，导致「保存修改」从来没有成功过。
+        -->
+        <el-form-item label="固废分类">
+          <el-select v-model="editForm.categoryId" placeholder="请选择固废分类" style="width:100%">
+            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="数量(吨)">
           <el-input-number v-model="editForm.quantity" :min="0" style="width:100%" />
         </el-form-item>
@@ -73,7 +83,7 @@
  *
  * 功能：
  * - 列表展示已发布/已下架的固废
- * - 编辑固废信息（名称、数量、存放地址、备注）
+ * - 编辑固废信息（名称、分类、数量、存放地址、备注）
  * - 下架固废（确认弹窗）
  * - 分页
  * - 跳转到发布固废页面
@@ -82,11 +92,15 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getMyWaste, updateWaste, offlineWaste } from '../../api/producer'
 import { useAuthStore } from '@/stores/useAuthStore'
+import { WASTE_ROOT_CATEGORIES } from '@/constants/wasteCategories'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const authStore = useAuthStore()
+
+/** 固废分类下拉选项（与「发布固废」「固废市场」共用同一份常量） */
+const categories = WASTE_ROOT_CATEGORIES
 
 /** 列表加载状态 */
 const loading = ref(false)
@@ -105,8 +119,24 @@ const total = ref(0)
 /** 编辑弹窗可见性 */
 const editVisible = ref(false)
 
-/** 编辑表单数据 */
-const editForm = reactive({ id: null, wasteName: '', quantity: 0, storageAddress: '', description: '' })
+/**
+ * 编辑表单数据
+ *
+ * <b>字段名必须与后端 `WastePublishDTO` 对齐</b>（更新接口复用的就是这个 DTO）：
+ * 其中 `categoryId` / `wasteName` / `quantity` / `storageAddress` 都是必填，
+ * 因此 `categoryId` 必须一并提交 —— 它曾经完全缺失，导致保存修改必定 400。
+ *
+ * 遗留（待决策）：`description`（备注）在 `WastePublishDTO` 与 `t_waste_info` 中
+ * 都没有对应字段/列，填了不会落库。
+ */
+const editForm = reactive({
+  id: null,
+  wasteName: '',
+  categoryId: null,
+  quantity: 0,
+  storageAddress: '',
+  description: ''
+})
 
 onMounted(() => { loadData() })
 
@@ -123,6 +153,8 @@ async function loadData() {
 function handleEdit(row) {
   editForm.id = row.id
   editForm.wasteName = row.wasteName
+  // 列表返回的是固废实体，本身就带 categoryId；带上它才能通过后端的 @NotNull 校验
+  editForm.categoryId = row.categoryId
   editForm.quantity = row.quantity
   editForm.storageAddress = row.storageAddress || ''
   editForm.description = row.description || ''
@@ -132,7 +164,9 @@ function handleEdit(row) {
 async function handleUpdate() {
   updating.value = true
   try {
-    await updateWaste(editForm.id, editForm)
+    // 固废ID 走路径变量，请求体里只保留 DTO 认识的字段（WastePublishDTO 没有 id）
+    const { id, ...payload } = editForm
+    await updateWaste(id, payload)
     ElMessage.success('修改成功')
     editVisible.value = false
     loadData()
