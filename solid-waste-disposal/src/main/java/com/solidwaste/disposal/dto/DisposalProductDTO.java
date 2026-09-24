@@ -3,6 +3,8 @@ package com.solidwaste.disposal.dto;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
+import java.math.BigDecimal;
+
 /**
  * 再生产品DTO
  * <p>
@@ -34,6 +36,20 @@ public class DisposalProductDTO {
     private String productDesc;
     /** 原料固废描述 —— 选填，说明该再生产品由哪类固废资源化而来 */
     private String sourceWaste;
+
+    /**
+     * 产品类别 —— 选填，如「再生骨料」「再生砖」
+     * <p>
+     * V3 迁移补上了库列：此前前端有输入框而后端没有字段，填了会被静默丢弃。
+     */
+    private String category;
+
+    /** 参考价格（元）—— 选填；与 {@code unit} 搭配使用，单独看"元"没有意义 */
+    private BigDecimal price;
+
+    /** 计量单位 —— 选填，如「吨」「立方米」 */
+    private String unit;
+
     /** 产品图片 —— 选填，图片地址的 JSON 数组字符串 */
     private String images;
 }

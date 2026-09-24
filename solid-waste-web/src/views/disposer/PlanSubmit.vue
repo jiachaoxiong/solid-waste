@@ -43,8 +43,8 @@
         <el-form-item label="预计周期(天)" prop="estimatedDays">
           <el-input-number v-model="form.estimatedDays" :min="1" style="width:200px" />
         </el-form-item>
-        <el-form-item label="备注" prop="remark">
-          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="其他需要说明的信息" />
+        <el-form-item label="备注" prop="planRemark">
+          <el-input v-model="form.planRemark" type="textarea" :rows="2" placeholder="其他需要说明的信息" />
         </el-form-item>
         <el-form-item>
           <el-button type="success" size="large" @click="handleSubmit" :loading="submitting">提交方案</el-button>
@@ -93,8 +93,10 @@ const wasteInfo = ref(null)
  * 后端收到的是 `agreedQuantity = null` / `quotedPrice = null`，
  * 于是**明明填了数字却一直提示「处置量不能为空」**。
  *
- * 遗留（待决策）：`estimatedDays`（预计周期）与 `remark`（备注）在后端 DTO 里
- * **没有对应字段**，填了不会落库（与「企业信息」页的 `description` 同类问题）。
+ * 遗留（待决策）：无。`estimatedDays`（预计周期）与 `planRemark`（备注）原先都因为
+ * 后端没有对应字段/列而填了不落库，V3 迁移后已各自有列（`estimated_days` / `plan_remark`）。
+ * 注意备注用的是**独立的 plan_remark 列**而不是订单已有的 remark ——
+ * 后者是「评价备注」，完成订单时会被评价内容整列覆盖。
  */
 const form = reactive({
   wasteId: null,          // 固废 ID
@@ -102,8 +104,8 @@ const form = reactive({
   agreedQuantity: null,   // 约定处置量(吨) —— 对应后端 agreedQuantity
   quotedPrice: null,      // 报价(元/吨)     —— 对应后端 quotedPrice
   planContent: '',        // 方案详细内容
-  estimatedDays: null,    // 预计周期(天) —— 后端无对应字段，暂不落库
-  remark: ''              // 备注        —— 后端无对应字段，暂不落库
+  estimatedDays: null,    // 预计周期(天)
+  planRemark: ''          // 方案备注 —— 对应后端 planRemark（独立的 plan_remark 列）
 })
 
 /**

@@ -55,4 +55,24 @@ public class DisposalPlanDTO {
     /** 约定处置量(吨) */
     @NotNull(message = "处置量不能为空")
     private BigDecimal agreedQuantity;
+
+    /**
+     * 预计处置周期(天)
+     * <p>
+     * V3 迁移补上了库列。非必填 —— 前端虽然做了必填校验，但后端不强制，
+     * 以免历史/接口调用方因缺这个可选信息而无法提交方案。
+     */
+    private Integer estimatedDays;
+
+    /**
+     * 方案备注
+     * <p>
+     * V3 迁移补上了专门的库列 {@code t_disposal_order.plan_remark}。
+     * <p>
+     * <b>为什么不复用已有的 {@code remark} 列</b>：那一列是「订单评价备注」，
+     * {@code DisposalServiceImpl#completeOrder} 会用评价内容整个覆盖它；
+     * 若方案备注也写进去，订单完成评价后方案备注就被静默抹掉了。
+     * 两者概念不同（事前说明 vs 事后评价）、作者也不同，因此分开存。
+     */
+    private String planRemark;
 }

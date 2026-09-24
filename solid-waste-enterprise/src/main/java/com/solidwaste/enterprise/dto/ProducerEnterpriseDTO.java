@@ -72,4 +72,12 @@ public class ProducerEnterpriseDTO {
     /** 营业执照文件URL（上传后返回的地址） */
     /** 补充说明：通常由文件上传接口先返回 URL，再随本表单一起提交 */
     private String licenseUrl;
+
+    /**
+     * 企业简介
+     * <p>
+     * V3 迁移补上了库列 —— 此前「企业信息」页的「企业简介」填了会被静默丢弃
+     * （DTO 与 {@code t_producer_enterprise} 都没有这个字段）。
+     */
+    private String description;
 }

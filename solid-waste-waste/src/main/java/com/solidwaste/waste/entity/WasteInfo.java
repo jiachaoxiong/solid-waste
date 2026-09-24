@@ -100,6 +100,15 @@ public class WasteInfo extends BaseEntity {
     /** 主要成分 */
     private String composition;
 
+    /**
+     * 备注说明 —— 发布/编辑固废时填写的补充信息
+     * <p>
+     * 与 {@link #composition}（主要成分）是两回事，不要混用：
+     * 前者是"这堆固废是什么组成的"，后者是"还有什么需要说明的"。
+     * 该列由 V3 迁移补上 —— 在此之前前端的「备注说明」输入框填了会被静默丢弃。
+     */
+    private String description;
+
     /** 危害等级：1一般,2关注,3危险 */
     private Integer hazardLevel;
 

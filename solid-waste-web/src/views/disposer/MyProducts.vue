@@ -10,11 +10,14 @@
     <template v-else>
     <el-card style="margin-top:16px">
       <el-table :data="tableData" stripe>
-        <el-table-column prop="productName" label="产品名称" min-width="160" />
+        <el-table-column prop="productName" label="产品名称" min-width="140" />
+        <el-table-column prop="category" label="产品类别" width="120" align="center" />
         <el-table-column prop="sourceWaste" label="原料固废" width="140" align="center" />
-        <el-table-column prop="productDesc" label="产品描述" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="createTime" label="创建时间" width="180" align="center" />
-        <el-table-column label="操作" width="160" fixed="right" align="center">
+        <el-table-column prop="productDesc" label="产品描述" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="price" label="参考价格(元)" width="110" align="center" />
+        <el-table-column prop="unit" label="单位" width="80" align="center" />
+        <el-table-column prop="createTime" label="创建时间" width="170" align="center" />
+        <el-table-column label="操作" width="140" fixed="right" align="center">
           <template #default="{ row }">
             <el-button type="primary" link @click="openEdit(row)">编辑</el-button>
             <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
@@ -31,8 +34,17 @@
         <el-form-item label="产品名称" prop="productName">
           <el-input v-model="prodForm.productName" placeholder="请输入产品名称" />
         </el-form-item>
+        <el-form-item label="产品类别" prop="category">
+          <el-input v-model="prodForm.category" placeholder="如：再生骨料、再生砖" />
+        </el-form-item>
         <el-form-item label="原料固废" prop="sourceWaste">
           <el-input v-model="prodForm.sourceWaste" placeholder="如：由钢渣、粉煤灰资源化而来" />
+        </el-form-item>
+        <el-form-item label="参考价格" prop="price">
+          <el-input-number v-model="prodForm.price" :min="0" :precision="2" style="width:100%" />
+        </el-form-item>
+        <el-form-item label="单位" prop="unit">
+          <el-input v-model="prodForm.unit" placeholder="如：吨、立方米" />
         </el-form-item>
         <el-form-item label="产品描述" prop="productDesc">
           <el-input v-model="prodForm.productDesc" type="textarea" :rows="3" placeholder="请输入产品描述" />
@@ -58,9 +70,8 @@
  * `productName` 缺失直接触发 `@NotBlank`，导致**新增与编辑必定 400「产品名称不能为空」**；
  * 列表列也读的是不存在的键，整张表恒为空。
  *
- * 已移除「产品类别 / 参考价格 / 单位」三个输入与列：`t_disposal_product` 表中
- * 根本没有这三列（已查 information_schema 确认），它们从上线起就只进不出。
- * 若确实需要这三个属性，须先加库列（见账本待决策项）。
+ * 已移除又恢复的字段：「产品类别 / 参考价格 / 单位」在第一批修复中曾因
+ * `t_disposal_product` 没有这三列而被移除（填了只进不出），V3 迁移补上库列后已恢复。
  *
  * 未使用：`images`（产品图片，DTO 里是图片地址的 JSON 数组字符串）目前没有上传入口，
  * 保持不传 —— 它非必填，不传即为 null。
@@ -93,12 +104,18 @@ const formRef = ref(null)
 
 /**
  * 产品表单数据 —— 键名必须与 DisposalProductDTO 一致
- * `id` 仅前端用于区分新增/编辑，请求体里带上它没有任何影响（DTO 无此字段）。
+ * `id` 仅前端用于区分新增/编辑，请求体里会由 buildPayload() 去掉（DTO 无此字段）。
+ *
+ * `category` / `price` / `unit` 在第一批曾因后端无对应库列而被移除，
+ * V3 迁移补列后恢复 —— 价格必须与单位成对出现，"元"本身没有意义。
  */
 const prodForm = reactive({
   id: null,
   productName: '',
+  category: '',
   sourceWaste: '',
+  price: null,
+  unit: '',
   productDesc: ''
 })
 
@@ -107,7 +124,9 @@ const rules = {
   productName: [{ required: true, message: '请输入产品名称', trigger: 'blur' }]
 }
 
-const emptyForm = { id: null, productName: '', sourceWaste: '', productDesc: '' }
+const emptyForm = {
+  id: null, productName: '', category: '', sourceWaste: '', price: null, unit: '', productDesc: ''
+}
 
 onMounted(() => { loadData() })
 
@@ -128,11 +147,14 @@ function openAdd() {
 
 function openEdit(row) {
   isEdit.value = true
-  // 只取表单需要的字段：直接把整行 assign 进来会把 id/status/createTime 等一并塞进请求体
+  // 只取表单需要的字段：直接把整行 assign 进来会把 status/createTime 等一并塞进请求体
   Object.assign(prodForm, {
     id: row.id,
     productName: row.productName || '',
+    category: row.category || '',
     sourceWaste: row.sourceWaste || '',
+    price: row.price ?? null,
+    unit: row.unit || '',
     productDesc: row.productDesc || ''
   })
   dialogVisible.value = true

@@ -5,6 +5,8 @@ import com.solidwaste.common.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
+import java.math.BigDecimal;
+
 /**
  * 再生产品实体 —— 处置企业通过固废资源化利用生产的产品
  * <p>
@@ -44,6 +46,19 @@ public class DisposalProduct extends BaseEntity {
 
     /** 原料固废描述 */
     private String sourceWaste;
+
+    /**
+     * 产品类别，如「再生骨料」「再生砖」
+     * <p>
+     * 由 V3 迁移补上的列：在此之前前端有输入框、后端没有字段，填了会被静默丢弃。
+     */
+    private String category;
+
+    /** 参考价格（元）—— 与 {@link #unit} 搭配使用，单独看"元"没有意义 */
+    private BigDecimal price;
+
+    /** 计量单位，如「吨」「立方米」 */
+    private String unit;
 
     /** 产品图片(JSON) */
     private String images;

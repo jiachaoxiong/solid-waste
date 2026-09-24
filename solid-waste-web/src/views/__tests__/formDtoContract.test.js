@@ -251,8 +251,8 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       await clickSave(wrapper)
 
       const payload = capturedPayload(updateProducer)
-      // description（企业简介）后端既无字段也无列，属待决策项；解决后应从白名单移除
-      const pendingDecision = ['description']
+      // 白名单已清空：`description`（企业简介）由 V3 迁移补上了库列与 DTO 字段
+      const pendingDecision = []
       const unknown = Object.keys(payload).filter(
         (k) => !producerDto.all.includes(k) && !pendingDecision.includes(k)
       )
@@ -335,8 +335,9 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       await clickSave(wrapper)
 
       const payload = capturedPayload(updateDisposer)
-      // 这两个后端都没有对应字段/列，属待决策项（见账本）；解决后应从白名单移除
-      const pendingDecision = ['description', 'disposalMethod']
+      // 白名单已清空：`description` 已由 V3 补列；`disposalMethod` 输入框已移除
+      // （后端只有 disposal_types 一列，设计上同时充当"处置方式"与"可处置固废类型"）
+      const pendingDecision = []
       const unknown = Object.keys(payload).filter(
         (k) => !disposerDto.all.includes(k) && !pendingDecision.includes(k)
       )
@@ -412,9 +413,9 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       await mountAndFillPlan()
 
       const payload = capturedPayload(submitPlan)
-      // 这两个后端 DTO 里没有对应字段，填了不会落库，属待决策项（见账本）；
-      // 解决后应从白名单移除
-      const pendingDecision = ['estimatedDays', 'remark']
+      // 白名单已清空：`estimatedDays` 与 `planRemark` 都由 V3 迁移补上了库列与 DTO 字段
+      // （planRemark 用的是独立的 plan_remark 列，不是会被评价覆盖的 remark）
+      const pendingDecision = []
       const unknown = Object.keys(payload).filter(
         (k) => !planDto.all.includes(k) && !pendingDecision.includes(k)
       )
@@ -469,8 +470,8 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       await mountAndPublish()
 
       const payload = capturedPayload(publishWaste)
-      // description（备注说明）在后端既无字段也无列，属待决策项
-      const pendingDecision = ['description']
+      // 白名单已清空：`description`（备注说明）由 V3 迁移补上了库列与 DTO 字段
+      const pendingDecision = []
       const unknown = Object.keys(payload).filter(
         (k) => !wastePublishDto.all.includes(k) && !pendingDecision.includes(k)
       )
@@ -526,8 +527,8 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       await mountAndSave()
 
       const payload = capturedPayload(updateWaste)
-      // 备注在后端既无字段也无列，属待决策项
-      const pendingDecision = ['description']
+      // 白名单已清空：`description`（备注）由 V3 迁移补上了库列与 DTO 字段
+      const pendingDecision = []
       const unknown = Object.keys(payload).filter(
         (k) => !wastePublishDto.all.includes(k) && !pendingDecision.includes(k)
       )

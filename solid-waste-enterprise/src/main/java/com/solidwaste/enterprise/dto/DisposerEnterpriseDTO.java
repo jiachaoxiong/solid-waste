@@ -83,4 +83,12 @@ public class DisposerEnterpriseDTO {
     /** 处置许可证文件URL（上传后返回的地址） */
     /** 补充说明：管理员审核处置资质的关键依据 */
     private String licenseUrl;
+
+    /**
+     * 企业简介
+     * <p>
+     * V3 迁移补上了库列 —— 此前「企业信息」页的「企业简介」填了会被静默丢弃
+     * （DTO 与 {@code t_disposer_enterprise} 都没有这个字段）。
+     */
+    private String description;
 }

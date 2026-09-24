@@ -98,8 +98,9 @@ const CASES = [
       'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
     ],
     prefixes: ['row', 'editForm'],
-    // description：WastePublishDTO 与 t_waste_info 都没有该字段/列（账本待决策）
-    allowExtra: ['description']
+    // 白名单已清空：categoryName 由后端返回 WasteDetailVO 提供，
+    // description 由 V3 迁移补进了 WasteInfo
+    allowExtra: []
   }
 ]
 

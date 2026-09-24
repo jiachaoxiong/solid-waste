@@ -110,6 +110,15 @@ public class DisposerEnterprise extends BaseEntity {
     /** 补充说明：仅供管理员审核资质时核验，公开详情接口刻意不返回该字段 */
     private String licenseUrl;
 
+    /**
+     * 企业简介
+     * <p>
+     * 由 V3 迁移补上的列 —— 在此之前「企业信息」页的「企业简介」输入框填了会被静默丢弃。
+     * 公开详情接口目前返回的是占位符 {@code "-"}（见 {@code PublicEnterpriseController}），
+     * 若要让公开页展示真实简介，需要同步改那一处。
+     */
+    private String description;
+
     /** 企业状态（1:正常 0:停用） */
     /** 补充说明：与审核状态相互独立，审核通过不代表仍在营业 */
     private Integer status;

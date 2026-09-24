@@ -79,6 +79,23 @@ public class DisposalOrder extends BaseEntity {
     /** 预估运输成本(元) */
     private BigDecimal estimatedCost;
 
+    /**
+     * 预计处置周期(天) —— 处置企业在方案里承诺的工期
+     * <p>
+     * 由 V3 迁移补上的列：在此之前「提交处置方案」页填了会被静默丢弃。
+     * 注意与 {@link #completeTime} 的区别：本字段是**事前承诺**，后者是**事后事实**。
+     */
+    private Integer estimatedDays;
+
+    /**
+     * 方案备注 —— 处置企业提交方案时填写的说明
+     * <p>
+     * 由 V3 迁移补上的列。<b>与 {@link #remark}（评价备注）是两列</b>：
+     * 后者由产生企业在完成订单并评价时写入，会整列覆盖，
+     * 若把方案备注也放进那一列，评价一发生方案备注就没了。
+     */
+    private String planRemark;
+
     /** 状态：1待确认,2已确认,3运输中,4处置中,5已完成,6已取消 */
     private Integer status;
 

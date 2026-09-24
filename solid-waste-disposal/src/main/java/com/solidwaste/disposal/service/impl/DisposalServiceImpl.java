@@ -238,6 +238,14 @@ public class DisposalServiceImpl implements DisposalService {
         order.setTargetProduct(dto.getTargetProduct());
         order.setQuotedPrice(dto.getQuotedPrice());
         order.setAgreedQuantity(dto.getAgreedQuantity());
+        // 下面两个是 V3 迁移新增的字段。
+        // ⚠️ 本方法**逐个 setter 赋值**（不像别处用 BeanUtil.copyProperties），
+        // 因此 DTO 每加一个字段，这里都必须同步补一行 —— 漏了不会报错，
+        // 只会表现为"前端填了、DTO 也收到了、但库里没有值"。
+        // 这一点是真实环境端到端验证时才发现的：契约测试只能保证 payload 与 DTO 一致，
+        // 保证不了 DTO 到实体的这一步。
+        order.setEstimatedDays(dto.getEstimatedDays());
+        order.setPlanRemark(dto.getPlanRemark());
         order.setStatus(OrderStatusEnum.PENDING.getCode());
         orderMapper.insert(order);
 

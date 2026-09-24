@@ -75,6 +75,14 @@ public class WastePublishDTO {
     /** 固废主要成分描述，如"建筑渣土"、"废金属" */
     private String composition;
 
+    /**
+     * 备注说明 —— 其他需要说明的信息
+     * <p>
+     * 与 {@code composition}（主要成分）是两个字段：前者描述"由什么组成"，
+     * 本字段承载"还有什么要说"。V3 迁移补上了对应的库列，此前填了不落库。
+     */
+    private String description;
+
     /** 危害等级：1-一般固废，2-关注固废，3-危险固废 */
     private Integer hazardLevel;
 

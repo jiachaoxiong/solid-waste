@@ -22,18 +22,6 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="处置方式" prop="disposalMethod">
-              <el-select v-model="form.disposalMethod" multiple placeholder="可多选处置方式" style="width:100%">
-                <el-option label="填埋" value="填埋" />
-                <el-option label="焚烧" value="焚烧" />
-                <el-option label="回收利用" value="回收利用" />
-                <el-option label="堆肥" value="堆肥" />
-                <el-option label="固化稳定化" value="固化稳定化" />
-                <el-option label="资源化处理" value="资源化处理" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
             <el-form-item label="可处置固废类型" prop="disposalTypes">
               <el-select v-model="form.disposalTypes" multiple placeholder="可多选" style="width:100%">
                 <el-option label="工业固废" value="工业固废" />
@@ -114,15 +102,18 @@ const cities = ['北京市','天津市','石家庄市','唐山市','保定市','
  * `disposalCapacity` 完全不同，导致：企业名称既无法回填、保存也必定被后端判为
  * "企业名称不能为空"；而处置能力那两个字段即使保存成功也会被写空。
  *
- * 遗留（待决策，见账本 P2）：`disposalMethod`（处置方式）与 `description`（企业简介）
- * 在后端没有对应字段/列，选填后不会落库；本表只有一列 `disposal_types`
- * （注释为"可处置固废类型"），因此暂以 `disposalTypes` 承载"可处置固废类型"。
+ * 遗留：无。
+ *
+ * <b>已移除「处置方式」输入框</b>：后端只有 `disposal_types` 一列，其列注释与实体注释都
+ * 说明它同时充当「处置方式」与「可处置固废类型」，公开详情接口也正是把它按
+ * `disposalMethod` 与 `wasteTypes` **两个字段名**返回的。也就是说"一列两义"是这个系统的
+ * 既有设计；表单里再单独放一个"处置方式"多选，只是 UI 与数据模型不一致，选了也存不进去。
+ * 若将来要让处置方式成为独立属性，需要新增库列并同步调整公开接口的别名。
  */
 const form = reactive({
   enterpriseName: '',
   creditCode: '',
   city: '',
-  disposalMethod: [],
   disposalTypes: [],
   disposalCapacity: null,
   address: '',
@@ -171,9 +162,8 @@ async function loadData() {
     if (res.data) {
       Object.assign(form, {
         ...res.data,
-        // 两个多选框都以 disposal_types 为数据源：本表没有单独的"处置方式"列
-        disposalTypes: parseDisposalTypes(res.data.disposalTypes),
-        disposalMethod: []
+        // disposal_types 在库里是 JSON 数组字符串，交给解析函数兼容两种历史写法
+        disposalTypes: parseDisposalTypes(res.data.disposalTypes)
       })
     }
   } catch (e) { /* ignore */ }
