@@ -48,6 +48,7 @@ vi.mock('@/api/producer', () => ({
   updateEnterprise: vi.fn(() => Promise.resolve({})),
   getMyWaste: vi.fn(() => Promise.resolve({ data: { records: [], total: 0 } })),
   updateWaste: vi.fn(() => Promise.resolve({})),
+  publishWaste: vi.fn(() => Promise.resolve({})),
   offlineWaste: vi.fn(() => Promise.resolve({}))
 }))
 vi.mock('@/api/disposer', () => ({
@@ -67,7 +68,8 @@ import {
   getEnterpriseInfo as getProducerInfo,
   updateEnterprise as updateProducer,
   getMyWaste,
-  updateWaste
+  updateWaste,
+  publishWaste
 } from '@/api/producer'
 import {
   getEnterpriseInfo as getDisposerInfo,
@@ -82,6 +84,7 @@ import ProducerMyEnterprise from '@/views/producer/MyEnterprise.vue'
 import DisposerMyEnterprise from '@/views/disposer/MyEnterprise.vue'
 import PlanSubmit from '@/views/disposer/PlanSubmit.vue'
 import MyWaste from '@/views/producer/MyWaste.vue'
+import WastePublish from '@/views/producer/WastePublish.vue'
 import MyProducts from '@/views/disposer/MyProducts.vue'
 
 /**
@@ -416,6 +419,64 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
         (k) => !planDto.all.includes(k) && !pendingDecision.includes(k)
       )
       expect(unknown, `这些字段后端不认识、会被静默丢弃：${unknown.join(', ')}`).toEqual([])
+    })
+  })
+
+  describe('发布固废 WastePublish.vue', () => {
+    /**
+     * 挂载发布页并填满必填项后点「发 布」
+     * 该页依赖 useRouter（发布成功后跳转），所以要给一个最小路由。
+     */
+    async function mountAndPublish() {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/producer/waste/publish', name: 'WastePublish', component: WastePublish }]
+      })
+      router.push('/producer/waste/publish')
+      await router.isReady()
+
+      const wrapper = mount(WastePublish, {
+        global: { plugins: [router, ElementPlus, createPinia()] }
+      })
+      await flushPromises()
+
+      await wrapper.find('input[placeholder="请输入固废名称"]').setValue('TMP 钢渣')
+      await wrapper.findAllComponents({ name: 'ElSelect' })[0].setValue(1)   // 固废分类
+      const numbers = wrapper.findAll('.el-input-number input')
+      await numbers[0].setValue('12')                                        // 数量
+      await wrapper.find('input[placeholder="请输入固废存放地址"]').setValue('北京市海淀区')
+      await flushPromises()
+
+      const btn = wrapper.findAll('button').filter((b) => b.text().replace(/\s/g, '') === '发布')
+      expect(btn.length, '应能找到「发布」按钮').toBeGreaterThan(0)
+      await btn[0].trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('发布时所有必填字段都要按后端字段名发出去', async () => {
+      await mountAndPublish()
+
+      const payload = capturedPayload(publishWaste)
+      for (const field of wastePublishDto.required) {
+        expect(payload[field], `必填字段 ${field} 必须出现在请求体中且非空`).toBeTruthy()
+      }
+      expect(payload.wasteName).toBe('TMP 钢渣')
+      expect(payload.categoryId).toBe(1)
+    })
+
+    it('请求体里不得出现 DTO 不认识的字段（city 已移除）', async () => {
+      await mountAndPublish()
+
+      const payload = capturedPayload(publishWaste)
+      // description（备注说明）在后端既无字段也无列，属待决策项
+      const pendingDecision = ['description']
+      const unknown = Object.keys(payload).filter(
+        (k) => !wastePublishDto.all.includes(k) && !pendingDecision.includes(k)
+      )
+      expect(unknown, `这些字段后端不认识、会被静默丢弃：${unknown.join(', ')}`).toEqual([])
+      // 曾经的 city 必填项已整项移除：后端没有该字段，选了也白选
+      expect(payload.city).toBeUndefined()
     })
   })
 

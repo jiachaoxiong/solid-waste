@@ -198,16 +198,17 @@ public class WasteController {
      * 非法值回落为 1 / 10，超过 100 会被<b>截断为 100 而非报错</b>，前端无法感知参数被改写。
      * <p>
      * <b>注意</b>：过滤条件是 status != 0，已处置(3) 的历史固废仍在列表中；
-     * 返回的是实体而非 VO，不含企业名称与分类名称。
+     * 返回的是 {@link WasteDetailVO}，已补齐 {@code categoryName} 与企业信息
+     * （列表页的「分类」列需要它；实体本身只有 categoryId）。
      *
      * @param page 当前页码，默认第1页
      * @param size 每页大小，默认10条
-     * @return 分页结果，包含固废信息列表
+     * @return 分页结果，元素为带分类名的固废 VO
      * @throws com.solidwaste.common.BusinessException 未登录（401）或尚未完善企业信息
      */
     @PreAuthorize("hasRole('PRODUCER')")
     @GetMapping("/producer/waste/list")
-    public Result<PageResult<WasteInfo>> listByProducer(
+    public Result<PageResult<WasteDetailVO>> listByProducer(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
         // 企业ID 由 JWT 身份换算而来（不接受客户端传参）；分页参数在下发查询前归一化

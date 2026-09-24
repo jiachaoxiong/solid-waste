@@ -31,25 +31,6 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="所在城市" prop="city">
-              <el-select v-model="form.city" placeholder="请选择城市" style="width:100%">
-                <el-option label="北京市" value="北京市" />
-                <el-option label="天津市" value="天津市" />
-                <el-option label="石家庄市" value="石家庄市" />
-                <el-option label="唐山市" value="唐山市" />
-                <el-option label="保定市" value="保定市" />
-                <el-option label="邯郸市" value="邯郸市" />
-                <el-option label="廊坊市" value="廊坊市" />
-                <el-option label="沧州市" value="沧州市" />
-                <el-option label="邢台市" value="邢台市" />
-                <el-option label="衡水市" value="衡水市" />
-                <el-option label="秦皇岛市" value="秦皇岛市" />
-                <el-option label="张家口市" value="张家口市" />
-                <el-option label="承德市" value="承德市" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
             <el-form-item label="存放地址" prop="storageAddress">
               <el-input v-model="form.storageAddress" placeholder="请输入固废存放地址" />
             </el-form-item>
@@ -101,12 +82,23 @@ const submitting = ref(false)
 /** 固废分类列表 —— 与「我的固废」「固废市场」共用同一份常量，避免同一个数组被抄成多份 */
 const categories = ref(WASTE_ROOT_CATEGORIES)
 
+/**
+ * 表单数据 —— 键名必须与后端 `WastePublishDTO` 对齐
+ *
+ * 这里曾经有一个 `city`（所在城市）下拉，而且被设成**必填**：
+ * `WastePublishDTO` 根本没有这个字段，用户被迫选一个必然被丢弃的值。
+ * 现已整项移除 —— 固废列表/市场上显示的"所在城市"取自**产生企业的注册城市**
+ * （`WasteDetailVO.enterpriseCity`），固废自身不需要再存一份；
+ * 固废的实际位置由 `storageAddress`（存放地址）表达。
+ *
+ * 遗留（待决策）：`description`（备注说明）在 `WastePublishDTO` 与 `t_waste_info`
+ * 中都没有对应字段/列，填了不会落库。
+ */
 const form = reactive({
   wasteName: '',
   categoryId: null,
   quantity: null,
   hazardLevel: 1,
-  city: '',
   storageAddress: '',
   composition: '',
   description: ''
@@ -116,7 +108,6 @@ const rules = {
   wasteName: [{ required: true, message: '请输入固废名称', trigger: 'blur' }],
   categoryId: [{ required: true, message: '请选择固废分类', trigger: 'change' }],
   quantity: [{ required: true, message: '请输入数量', trigger: 'blur' }],
-  city: [{ required: true, message: '请选择所在城市', trigger: 'change' }],
   storageAddress: [{ required: true, message: '请输入存放地址', trigger: 'blur' }]
 }
 

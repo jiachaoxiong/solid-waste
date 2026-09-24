@@ -423,7 +423,7 @@ class WasteServiceImplTest {
                     .thenReturn(mockPage);
 
             // When
-            PageResult<WasteInfo> result = wasteService.queryByProducer(producerId, page, size);
+            PageResult<WasteDetailVO> result = wasteService.queryByProducer(producerId, page, size);
 
             // Then
             assertThat(result).isNotNull();
@@ -447,11 +447,69 @@ class WasteServiceImplTest {
                     .thenReturn(mockPage);
 
             // When
-            PageResult<WasteInfo> result = wasteService.queryByProducer(producerId, 1, 10);
+            PageResult<WasteDetailVO> result = wasteService.queryByProducer(producerId, 1, 10);
 
             // Then
             assertThat(result.getRecords()).isEmpty();
             assertThat(result.getTotal()).isZero();
+        }
+
+        /**
+         * 测试：返回的是 VO，分类名会被补齐
+         * <p>
+         * 列表页的「分类」列读的是 {@code categoryName}，而实体只有 {@code categoryId} ——
+         * 本方法此前返回实体，导致该列在前端**永远读不到值**。
+         */
+        @Test
+        @DisplayName("返回 VO 并补齐 categoryName（列表页「分类」列依赖它）")
+        void shouldEnrichCategoryName() {
+            WasteInfo waste = new WasteInfo();
+            waste.setId(1L);
+            waste.setWasteName("钢渣");
+            waste.setCategoryId(1L);
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(1L);
+            when(mockPage.getRecords()).thenReturn(List.of(waste));
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+
+            WasteCategory category = new WasteCategory();
+            category.setCategoryName("工业固废");
+            when(categoryMapper.selectById(1L)).thenReturn(category);
+
+            // When
+            PageResult<WasteDetailVO> result = wasteService.queryByProducer(1L, 1, 10);
+
+            // Then
+            assertThat(result.getRecords()).hasSize(1);
+            assertThat(result.getRecords().get(0).getWasteName()).isEqualTo("钢渣");
+            assertThat(result.getRecords().get(0).getCategoryName()).isEqualTo("工业固废");
+        }
+
+        /**
+         * 测试：分类被逻辑删除（查不到）时静默留空，不能让整个列表失败
+         */
+        @Test
+        @DisplayName("分类查不到时 categoryName 留空而不是抛异常")
+        void shouldLeaveCategoryNameNullWhenCategoryMissing() {
+            WasteInfo waste = new WasteInfo();
+            waste.setId(2L);
+            waste.setCategoryId(999L);
+
+            @SuppressWarnings("unchecked")
+            Page<WasteInfo> mockPage = mock(Page.class);
+            when(mockPage.getTotal()).thenReturn(1L);
+            when(mockPage.getRecords()).thenReturn(List.of(waste));
+            when(wasteInfoMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(mockPage);
+            when(categoryMapper.selectById(999L)).thenReturn(null);
+
+            PageResult<WasteDetailVO> result = wasteService.queryByProducer(1L, 1, 10);
+
+            assertThat(result.getRecords()).hasSize(1);
+            assertThat(result.getRecords().get(0).getCategoryName()).isNull();
         }
     }
 

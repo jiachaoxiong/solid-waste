@@ -12,11 +12,15 @@
       <el-table :data="tableData" stripe row-key="id" default-expand-all>
         <el-table-column prop="categoryName" label="分类名称" min-width="180" />
         <el-table-column prop="categoryCode" label="分类编码" width="140" align="center" />
-        <el-table-column prop="level" label="层级" width="80" align="center">
+        <!--
+          刻意不写 prop="level"：层级不是后端字段（实体与库都没有 level 列），
+          写上会让人误以为数据里有这个键；该列完全由插槽按 parent_id 推导渲染。
+        -->
+        <el-table-column label="层级" width="80" align="center">
           <template #default="{ row }">
-            <!-- type 必须是 primary/success/info/warning/danger 之一：传空串会触发 Element Plus 校验警告 -->
-            <el-tag size="small" :type="row.level === 1 ? 'primary' : row.level === 2 ? 'success' : 'info'">
-              {{ row.level === 1 ? '一级' : row.level === 2 ? '二级' : '三级' }}
+            <!-- 层级由 parent_id 推导（后端与库里都没有 level 列），不再读 row.level -->
+            <el-tag size="small" :type="levelOf(row) === 1 ? 'primary' : 'success'">
+              {{ levelOf(row) === 1 ? '一级' : '二级' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -55,8 +59,14 @@
             style="width:100%"
           />
         </el-form-item>
+        <!--
+          层级不再作为可编辑字段：它完全由「父级分类」决定，
+          后端与 t_waste_category 也都没有 level 列（原先那个输入框填了也是白填）。
+          这里改为只读展示推导结果。
+        -->
         <el-form-item label="层级">
-          <el-input-number v-model="catForm.level" :min="1" :max="3" style="width:100%" />
+          <span class="derived-level">{{ formLevel === 1 ? '一级分类' : `${formLevel} 级分类` }}</span>
+          <span class="hint">由「父级分类」决定，无需填写</span>
         </el-form-item>
         <el-form-item label="排序">
           <el-input-number v-model="catForm.sortOrder" :min="0" style="width:100%" />
@@ -82,7 +92,7 @@
  * - 新增/编辑：树形选择父级分类、设置层级(1-3)、排序号
  * - 删除：弹窗确认后删除
  */
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getCategoryList, addCategory, updateCategory, deleteCategory } from '@/api/admin'
 import { getCategories } from '@/api/public'
@@ -106,16 +116,52 @@ const treeData = ref([])
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 
-/** 分类表单数据 */
+/**
+ * 分类表单数据
+ *
+ * <b>没有 `level` 字段</b>：`t_waste_category` 与 `WasteCategory` 实体都没有层级列，
+ * 原先这个字段填了只会被后端静默丢弃，而表格又去读 `row.level`（永远是 undefined），
+ * 于是"层级"列恒显示"三级"。现在层级一律由 `parent_id` 推导。
+ */
 const catForm = reactive({
   id: null,
   categoryName: '',  // 分类名称
   categoryCode: '',  // 分类编码
-  parentId: null,    // 父级分类 ID
-  level: 1,          // 层级 1-3
+  parentId: null,    // 父级分类 ID（决定层级）
   sortOrder: 0,      // 排序号
   description: ''    // 描述
 })
+
+/** id → 分类，供层级推导用 */
+const categoryById = computed(() => new Map(tableData.value.map((c) => [c.id, c])))
+
+/**
+ * 沿 parent_id 向上推导某个分类的层级（一级 = 1）
+ * <p>
+ * 当前库里只有两级（4 个一级 + 21 个二级），但仍按"逐级上溯"实现：
+ * 将来加第三级也能自动算对，不必回来改。`seen` 用于兜住脏数据造成的环状 parent_id。
+ */
+function levelOfId(id) {
+  let level = 1
+  const seen = new Set()
+  let cur = categoryById.value.get(id)
+  while (cur?.parentId && categoryById.value.has(cur.parentId) && !seen.has(cur.id)) {
+    seen.add(cur.id)
+    level += 1
+    cur = categoryById.value.get(cur.parentId)
+  }
+  return level
+}
+
+/** 表格行的层级 */
+function levelOf(row) {
+  return levelOfId(row.id)
+}
+
+/** 弹窗里按当前所选父级推导出的层级（只读展示） */
+const formLevel = computed(() =>
+  catForm.parentId ? levelOfId(catForm.parentId) + 1 : 1
+)
 
 onMounted(() => { loadData() })
 
@@ -134,13 +180,21 @@ async function loadData() {
 
 function openAdd() {
   isEdit.value = false
-  Object.assign(catForm, { id: null, categoryName: '', categoryCode: '', parentId: null, level: 1, sortOrder: 0, description: '' })
+  Object.assign(catForm, { id: null, categoryName: '', categoryCode: '', parentId: null, sortOrder: 0, description: '' })
   dialogVisible.value = true
 }
 
 function openEdit(row) {
   isEdit.value = true
-  Object.assign(catForm, row)
+  // 只取表单需要的字段：整行 assign 会把 id/createTime 等一并塞进请求体
+  Object.assign(catForm, {
+    id: row.id,
+    categoryName: row.categoryName || '',
+    categoryCode: row.categoryCode || '',
+    parentId: row.parentId || null,
+    sortOrder: row.sortOrder ?? 0,
+    description: row.description || ''
+  })
   dialogVisible.value = true
 }
 
@@ -173,4 +227,7 @@ async function handleDelete(row) {
 <style scoped>
 .category-manage h3 { font-size: 20px; color: #303133; }
 .page-header { display: flex; justify-content: space-between; align-items: center; }
+/* 弹窗里只读展示的推导层级 */
+.derived-level { color: var(--text-regular); }
+.hint { color: #909399; font-size: 12px; margin-left: 8px; }
 </style>

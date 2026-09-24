@@ -351,6 +351,26 @@ public class WasteServiceImpl implements WasteService {
         if (wasteInfo == null) {
             throw new BusinessException("固废信息不存在");
         }
+        return toDetailVO(wasteInfo);
+    }
+
+    /**
+     * 固废实体 → 详情VO（补齐分类名称与企业信息）
+     * <p>
+     * 抽出来供 {@link #getDetail(Long)} 与 {@link #queryByProducer} 共用 ——
+     * 列表页需要 {@code categoryName}，两处必须保持同一套填充规则，
+     * 否则会出现"详情有分类名、列表没有"这类不一致。
+     * <p>
+     * <b>注意（N+1 查询）</b>：每行都会各查一次分类与企业。分页大小上限 100，
+     * 最坏情况约 200 次单行查询；当前数据量下可接受，量级上来后应改为联表或批量查询。
+     * <p>
+     * <b>注意（静默留空）</b>：分类或企业被逻辑删除、{@code producerId} 为空时，
+     * 对应字段保持 null 而不是抛异常 —— 历史脏数据不应让整个列表接口失败。
+     *
+     * @param wasteInfo 固废实体，不可为 null
+     * @return 填充好的详情VO（企业/分类查不到时相应字段为 null）
+     */
+    private WasteDetailVO toDetailVO(WasteInfo wasteInfo) {
         WasteDetailVO vo = new WasteDetailVO();
         // 实体 → VO 的字段拷贝：VO 继承自实体，因此 id/status/producerId 等业务字段会一并复制
         BeanUtil.copyProperties(wasteInfo, vo);
@@ -390,16 +410,17 @@ public class WasteServiceImpl implements WasteService {
      * <b>注意</b>：过滤条件是 {@code status != 0}，因此「已处置(3)」的历史固废仍会留在列表中，
      * 只有主动下架的才被排除；若前端只想要在架数据，需在调用侧另行过滤。
      * <p>
-     * <b>注意</b>：page/size 需调用方预先归一化；返回的是<b>实体列表</b>而非 VO，
-     * 不含企业名称与分类名称，前端要展示这些信息需再查一次。
+     * <b>注意</b>：page/size 需调用方预先归一化。返回的是 {@link WasteDetailVO} 而不是实体 ——
+     * 列表页要展示「分类」列，而实体里只有 {@code categoryId}、没有分类名称；
+     * 曾经返回实体导致该列在前端永远读不到值（前端读 {@code categoryName} 恒为 undefined）。
      *
      * @param producerId 产生企业ID
      * @param page       当前页码
      * @param size       每页大小
-     * @return 分页结果
+     * @return 分页结果，元素为带分类名与企业信息的 VO
      */
     @Override
-    public PageResult<WasteInfo> queryByProducer(Long producerId, Integer page, Integer size) {
+    public PageResult<WasteDetailVO> queryByProducer(Long producerId, Integer page, Integer size) {
         Page<WasteInfo> pageParam = new Page<>(page, size);
         LambdaQueryWrapper<WasteInfo> wrapper = new LambdaQueryWrapper<>();
         // ne(status, 0) 用于排除已下架；注意已处置(3) 的记录仍会出现在结果中
@@ -407,6 +428,10 @@ public class WasteServiceImpl implements WasteService {
                .ne(WasteInfo::getStatus, 0)  // 排除已下架的固废（status=0）
                .orderByDesc(WasteInfo::getPublishTime);
         Page<WasteInfo> resultPage = wasteInfoMapper.selectPage(pageParam, wrapper);
-        return PageResult.of(resultPage.getTotal(), page, size, resultPage.getRecords());
+        // 逐行补齐分类名/企业信息（见 toDetailVO 的 N+1 说明）
+        List<WasteDetailVO> records = resultPage.getRecords().stream()
+                .map(this::toDetailVO)
+                .collect(Collectors.toList());
+        return PageResult.of(resultPage.getTotal(), page, size, records);
     }
 }

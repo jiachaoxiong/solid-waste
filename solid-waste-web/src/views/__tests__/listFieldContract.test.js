@@ -85,27 +85,41 @@ const CASES = [
       'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
     ],
     prefixes: ['row'],
-    // level：实体与 t_waste_category 都没有这一列，层级列恒显示"三级"（账本待决策：加列 or 从 parent_id 推导）
-    allowExtra: ['level']
+    // 层级已改为由 parent_id 推导（后端与库都没有 level 列），因此不再需要放行
+    allowExtra: []
   },
   {
     name: '我的固废 MyWaste.vue',
     vue: 'views/producer/MyWaste.vue',
-    // GET /api/producer/waste/list → PageResult<WasteInfo>
+    // GET /api/producer/waste/list → PageResult<WasteDetailVO>（已补齐 categoryName）
     java: [
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WasteDetailVO.java',
       'solid-waste-waste/src/main/java/com/solidwaste/waste/entity/WasteInfo.java',
       'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
     ],
     prefixes: ['row', 'editForm'],
-    // categoryName：后端返回的是实体、不含分类名（Controller 注释中已声明）；
     // description：WastePublishDTO 与 t_waste_info 都没有该字段/列（账本待决策）
-    allowExtra: ['categoryName', 'description']
+    allowExtra: ['description']
   }
 ]
 
+/**
+ * 去掉注释再扫描
+ * <p>
+ * 必须去注释：代码里常常**在注释中解释**"这里不再读 row.xxx"或"刻意不写 prop=yyy"，
+ * 若不去注释，这些说明文字会被当成真实的字段访问，产生假阳性。
+ * 行注释只匹配"整行以 // 开头"的形式，避免误伤字符串里的 `//`。
+ */
+function stripComments(src) {
+  return src
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+}
+
 /** 取出某个用例里"页面读到的字段名" */
 function readFields(vue, prefixes) {
-  const src = vueSource(vue)
+  const src = stripComments(vueSource(vue))
   const names = new Set()
 
   // 1) el-table-column / el-form-item 上的 prop="xxx"

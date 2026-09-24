@@ -147,13 +147,13 @@ public interface WasteService {
      * <b>注意</b>：过滤条件是 {@code status != 0}，因此「已处置(3)」的历史固废仍会出现在列表中，
      * 只有主动下架的才被排除。
      * <p>
-     * <b>注意</b>：page/size 需调用方预先归一化；返回的是实体列表而非 VO，
-     * <b>不含</b>企业名称与分类名称，前端如需展示需另行查询。
+     * <b>注意</b>：page/size 需调用方预先归一化。返回的是 {@link WasteDetailVO} 而非实体 ——
+     * 列表页要展示「分类」列，而实体只有 {@code categoryId}、没有分类名称。
      *
      * @param producerId 产生企业ID
      * @param page       当前页码
      * @param size       每页大小
-     * @return 分页结果，包含WasteInfo列表
+     * @return 分页结果，元素为带 {@code categoryName} 与企业信息的 VO
      */
-    PageResult<WasteInfo> queryByProducer(Long producerId, Integer page, Integer size);
+    PageResult<WasteDetailVO> queryByProducer(Long producerId, Integer page, Integer size);
 }
