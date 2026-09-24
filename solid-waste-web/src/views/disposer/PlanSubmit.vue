@@ -32,7 +32,7 @@
         </el-form-item>
         <el-form-item label="可处置量(吨)" prop="capacity">
           <el-input-number v-model="form.capacity" :min="0.1" :max="maxCapacity" :precision="2" style="width:100%" />
-          <span class="hint">不超过固废总量 {{ maxCapacity }} 吨</span>
+          <span v-if="wasteInfo" class="hint">不超过固废总量 {{ maxCapacity }} 吨</span>
         </el-form-item>
         <el-form-item label="报价(元/吨)" prop="price">
           <el-input-number v-model="form.price" :min="0" :precision="2" style="width:100%" placeholder="请输入处置单价" />
@@ -96,8 +96,20 @@ const form = reactive({
   remark: ''              // 备注
 })
 
-/** 最大可处置量 —— 不超过固废总量 */
-const maxCapacity = computed(() => wasteInfo.value?.quantity || 0)
+/**
+ * 最大可处置量 —— 不超过固废总量
+ *
+ * <b>固废信息加载完成前必须返回 undefined，绝不能兜底成 0</b>：
+ * 本页的 el-input-number 是 {@code :min="0.1"}，而初始 max 会算成 0，
+ * Element Plus 在 min > max 时会直接抛
+ * {@code ElementPlusError: [InputNumber] min should not be greater than max}。
+ * 该错误发生在**渲染期**，会把整棵组件树一起打挂 —— 表现就是整个页面白屏
+ * （连侧边栏都不渲染），这正是本页此前打不开的原因。
+ *
+ * 返回 undefined 时 el-input-number 会退回它自己的默认上限（Infinity），
+ * 等 onMounted 拿到 quantity 后自动收紧为真实的上限。
+ */
+const maxCapacity = computed(() => wasteInfo.value?.quantity ?? undefined)
 
 const rules = {
   disposalMethod: [{ required: true, message: '请选择处置方式', trigger: 'change' }],

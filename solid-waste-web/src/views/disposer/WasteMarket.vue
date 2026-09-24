@@ -6,17 +6,17 @@
     <el-card style="margin-top:16px;margin-bottom:16px">
       <el-form :inline="true" :model="filters">
         <el-form-item label="固废分类">
-          <el-select v-model="filters.categoryId" placeholder="全部分类" clearable>
+          <el-select v-model="filters.categoryId" placeholder="全部分类" clearable class="filter-select">
             <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="所在城市">
-          <el-select v-model="filters.city" placeholder="全部城市" clearable>
+          <el-select v-model="filters.city" placeholder="全部城市" clearable class="filter-select">
             <el-option v-for="c in cities" :key="c" :label="c" :value="c" />
           </el-select>
         </el-form-item>
         <el-form-item label="危害等级">
-          <el-select v-model="filters.hazardLevel" placeholder="全部等级" clearable>
+          <el-select v-model="filters.hazardLevel" placeholder="全部等级" clearable class="filter-select">
             <el-option label="普通" :value="1" />
             <el-option label="中危" :value="2" />
             <el-option label="高危" :value="3" />
@@ -156,5 +156,12 @@ function hazardText(level) {
 <style scoped>
 .waste-market h3 { font-size: 20px; color: #303133; }
 .subtitle { color: #909399; margin-top: 4px; }
+/*
+ * 三个筛选下拉必须给定宽度：
+ * el-select 的默认宽度是 100%，而 :inline 表单里表单项会收缩到内容宽度，
+ * 于是下拉框会被压成一小截（只够放下 placeholder 的首字），几个框宽窄还不一致。
+ * 这里统一成与右侧关键词输入框相同的 180px。
+ */
+.filter-select { width: 180px; }
 .pagination-wrap { margin-top: 16px; display: flex; justify-content: flex-end; }
 </style>
