@@ -18,8 +18,13 @@
       <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="140" />
         <el-table-column prop="disposalMethod" label="处置方式" width="100" align="center" />
-        <el-table-column prop="capacity" label="处置量(吨)" width="100" align="center" />
-        <el-table-column prop="price" label="报价(元/吨)" width="110" align="center" />
+        <!--
+          字段名取自后端 DisposalOrderVO（extends DisposalOrder）：
+          处置量是 agreedQuantity、报价是 quotedPrice。
+          这里曾经写 capacity / price，两个键后端都不返回，于是这两列**永远是空的**。
+        -->
+        <el-table-column prop="agreedQuantity" label="处置量(吨)" width="110" align="center" />
+        <el-table-column prop="quotedPrice" label="报价(元/吨)" width="110" align="center" />
         <el-table-column prop="status" label="状态" width="100" align="center">
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)">{{ statusText(row.status) }}</el-tag>
@@ -56,8 +61,8 @@
         <el-descriptions-item label="固废名称">{{ currentPlan.wasteName }}</el-descriptions-item>
         <el-descriptions-item label="产生企业">{{ currentPlan.producerName }}</el-descriptions-item>
         <el-descriptions-item label="处置方式">{{ currentPlan.disposalMethod }}</el-descriptions-item>
-        <el-descriptions-item label="处置量(吨)">{{ currentPlan.capacity }}</el-descriptions-item>
-        <el-descriptions-item label="报价(元/吨)">{{ currentPlan.price }}</el-descriptions-item>
+        <el-descriptions-item label="处置量(吨)">{{ currentPlan.agreedQuantity }}</el-descriptions-item>
+        <el-descriptions-item label="报价(元/吨)">{{ currentPlan.quotedPrice }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentPlan.status) }}</el-descriptions-item>
         <el-descriptions-item label="方案内容" :span="2">{{ currentPlan.planContent }}</el-descriptions-item>
         <el-descriptions-item label="备注" :span="2">{{ currentPlan.remark || '--' }}</el-descriptions-item>
@@ -120,8 +125,15 @@ function showDetail(row) {
   detailVisible.value = true
 }
 
+/**
+ * 状态 → el-tag 的 type
+ * <p>
+ * 取值只能是 primary / success / info / warning / danger —— 返回空串会触发
+ * Element Plus 的 prop 校验警告（渲染上等同默认色，但控制台会刷警告）。
+ * 「运输中 / 处置中」原先返回 ''，现改为 'primary'。
+ */
 function statusTag(status) {
-  const map = { 1: 'warning', 2: 'info', 3: '', 4: '', 5: 'success', 6: 'info' }
+  const map = { 1: 'warning', 2: 'info', 3: 'primary', 4: 'primary', 5: 'success', 6: 'info' }
   return map[status] || 'info'
 }
 

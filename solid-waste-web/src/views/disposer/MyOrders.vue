@@ -169,8 +169,13 @@ async function handleCancel(row) {
   } catch (e) { /* cancelled */ }
 }
 
+/**
+ * 状态 → el-tag 的 type
+ * 只能是 primary / success / info / warning / danger：返回空串会触发 Element Plus
+ * 的 prop 校验警告（「运输中 / 处置中」原本返回 ''，现改为 'primary'）。
+ */
 function statusTag(status) {
-  const map = { 1: 'warning', 2: 'info', 3: '', 4: '', 5: 'success', 6: 'info' }
+  const map = { 1: 'warning', 2: 'info', 3: 'primary', 4: 'primary', 5: 'success', 6: 'info' }
   return map[status] || 'info'
 }
 
