@@ -18,9 +18,9 @@
  * 不是"可以随便加"的白名单；新增项必须同时在账本里留下记录。
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 
 /** 本测试文件所在目录 → 仓库根（上溯 4 层：__tests__ → views → src → solid-waste-web） */
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -101,8 +101,115 @@ const CASES = [
     // 白名单已清空：categoryName 由后端返回 WasteDetailVO 提供，
     // description 由 V3 迁移补进了 WasteInfo
     allowExtra: []
+  },
+  {
+    name: '处置订单 MyOrders.vue（处置端）',
+    vue: 'views/disposer/MyOrders.vue',
+    // GET /api/disposer/order/list → PageResult<DisposalOrderVO>
+    java: [
+      'solid-waste-disposal/src/main/java/com/solidwaste/disposal/dto/DisposalOrderVO.java',
+      'solid-waste-disposal/src/main/java/com/solidwaste/disposal/entity/DisposalOrder.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['row', 'currentRow'],
+    // 「当前进度」已改为由 status 推导（后端没有进度字段）
+    allowExtra: []
+  },
+  {
+    name: '订单管理 OrderManage.vue（产生端）',
+    vue: 'views/producer/OrderManage.vue',
+    // GET /api/producer/order/list → PageResult<DisposalOrderVO>
+    java: [
+      'solid-waste-disposal/src/main/java/com/solidwaste/disposal/dto/DisposalOrderVO.java',
+      'solid-waste-disposal/src/main/java/com/solidwaste/disposal/entity/DisposalOrder.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['row', 'currentOrder'],
+    allowExtra: []
+  },
+  {
+    name: '固废市场 WasteMarket.vue（处置端）',
+    vue: 'views/disposer/WasteMarket.vue',
+    // GET /api/disposer/waste/market → PageResult<WasteDetailVO>
+    java: [
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WasteDetailVO.java',
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/entity/WasteInfo.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['row'],
+    allowExtra: []
+  },
+  {
+    name: '固废列表 WasteList.vue（公开）',
+    vue: 'views/WasteList.vue',
+    // GET /api/public/waste/list → PageResult<WasteDetailVO>
+    java: [
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WasteDetailVO.java',
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/entity/WasteInfo.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['row'],
+    allowExtra: []
+  },
+  {
+    name: '企业详情 EnterpriseDetail.vue',
+    vue: 'views/EnterpriseDetail.vue',
+    // 该页有两块数据：
+    //   ① 「该企业的固废」表格 → /public/waste/list → WasteDetailVO（下方 java 校验的就是它）
+    //   ② 企业本体 → /public/enterprise/{type}/{id}，返回的是**手拼的 Map**，不是类型化 VO，
+    //      因此 `enterprise.xxx` 那部分无法用 Java 字段比对 —— 这也是 prefixes 里不放
+    //      'enterprise' 的原因（放进去会把 Map 的 key 全判成未知字段）。
+    java: [
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WasteDetailVO.java',
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/entity/WasteInfo.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: [],
+    allowExtra: []
+  },
+  {
+    name: '知识库管理 KnowledgeManage.vue',
+    vue: 'views/admin/KnowledgeManage.vue',
+    // 两张表：知识库列表 → List<KnowledgeBase>；文档列表 → List<KnowledgeDocument>
+    java: [
+      'solid-waste-ai/src/main/java/com/solidwaste/ai/entity/KnowledgeBase.java',
+      'solid-waste-ai/src/main/java/com/solidwaste/ai/entity/KnowledgeDocument.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['row'],
+    allowExtra: []
   }
 ]
+
+/**
+ * 有数据表格、但**无法**做 Java 字段比对的页面（必须写明原因）
+ * <p>
+ * 这不是"跳过检查"的捷径：下面的完整性用例会要求每个含 `<el-table-column prop=...>`
+ * 的页面要么在 CASES 里、要么在这里登记原因，新增页面时无法悄悄漏过。
+ */
+const EXEMPT = [
+  {
+    vue: 'views/admin/EnterpriseAudit.vue',
+    // 企业审核列表由 EnterpriseAdminMapper 的 UNION ALL 查询返回
+    // Map<String,Object>，列名是 SQL 里的字符串别名（type/name/creditCode/...），
+    // 不存在对应的 Java 类型可比对。别名已在 Mapper 注释与控制器测试中人工核对过。
+    reason: '数据源是 UNION 查询的 Map，非类型化 VO'
+  }
+]
+
+/** 枚举 src/ 下所有 .vue（排除测试目录） */
+function allVueFiles(dir = SRC, acc = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__' || entry.name === 'node_modules') continue
+      allVueFiles(full, acc)
+    } else if (entry.name.endsWith('.vue')) {
+      acc.push(full)
+    }
+  }
+  return acc
+}
 
 /**
  * 去掉注释再扫描
@@ -165,5 +272,26 @@ describe('列表/详情页字段 ↔ 后端返回字段 的契约', () => {
         expect(backlog, `allowExtra 的「${key}」应在账本中有记录`).toContain(key)
       }
     }
+  })
+
+  it('每个含数据表格的页面都必须在 CASES 或 EXEMPT 里登记（防止漏检）', () => {
+    // 本用例是这套契约的"元保险"：
+    // 最初的 CASES 是我手工挑的 4 个页面，结果漏掉了订单管理/我的订单 ——
+    // 那两页读 quantity/price（后端返回的是 agreedQuantity/quotedPrice），
+    // 「处置量」「报价」两列一直是空的。
+    // 所以这里反过来枚举：只要页面里有 <el-table-column prop="...">，就必须被登记。
+    const declared = new Set([...CASES.map((c) => c.vue), ...EXEMPT.map((e) => e.vue)])
+    const tablePages = allVueFiles()
+      .filter((f) => /<el-table-column[^>]*\bprop=/.test(stripComments(readFileSync(f, 'utf8'))))
+      .map((f) => relative(SRC, f).replace(/\\/g, '/'))
+      .map((p) => p.replace(/^\.\//, ''))
+      .map((p) => p.replace(/^views\//, 'views/'))
+      .sort()
+
+    const missing = tablePages.filter((p) => !declared.has(p))
+    expect(
+      missing,
+      `这些页面有数据表格却没登记契约（请加入 CASES，或在 EXEMPT 里写明为什么无法比对）：${missing.join(', ')}`
+    ).toEqual([])
   })
 })

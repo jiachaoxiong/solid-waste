@@ -18,13 +18,19 @@
       <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="140" />
         <el-table-column prop="producerName" label="产生企业" min-width="160" />
-        <el-table-column prop="quantity" label="处置量(吨)" width="100" align="center" />
+        <el-table-column prop="agreedQuantity" label="处置量(吨)" width="110" align="center" />
         <el-table-column prop="disposalMethod" label="处置方式" width="100" align="center" />
-        <el-table-column prop="currentProgress" label="当前进度" width="180" align="center">
+        <!--
+          「进度」在后端没有独立字段：updateProgress 改的就是订单 status，
+          订单状态本身即阶段。原先这里读 row.currentProgress / row.progressPercent，
+          两个键后端都不返回，于是进度条恒为 0%、文字恒为 '--'。
+          现改为由 status 推导（映射关系见 statusPercent），文字沿用已有的 statusText。
+        -->
+        <el-table-column label="当前进度" width="180" align="center">
           <template #default="{ row }">
             <div class="progress-cell">
-              <el-progress :percentage="row.progressPercent || 0" :status="row.progressPercent === 100 ? 'success' : ''" />
-              <span class="progress-text">{{ row.currentProgress || '--' }}</span>
+              <el-progress :percentage="statusPercent(row.status)" :status="statusPercent(row.status) === 100 ? 'success' : ''" />
+              <span class="progress-text">{{ statusText(row.status) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -143,8 +149,8 @@ async function loadData() {
 
 function openProgress(row) {
   currentRow.value = row
-  progressText.value = row.currentProgress || ''
-  progressPercent.value = row.progressPercent || 0
+  progressText.value = ''
+  progressPercent.value = statusPercent(row.status)
   progressStatus.value = row.status || 3
   progressVisible.value = true
 }
@@ -182,6 +188,21 @@ function statusTag(status) {
 function statusText(status) {
   const map = { 1: '待确认', 2: '已确认', 3: '运输中', 4: '处置中', 5: '已完成', 6: '已取消' }
   return map[status] || status
+}
+
+/**
+ * 订单状态 → 进度百分比
+ * <p>
+ * <b>这是"阶段换算"，不是真实进度。</b>后端没有独立的进度字段
+ * （{@code updateProgress} 改的就是订单 status），所以进度条只能由状态推导。
+ * 取值只是为了让进度条有视觉层次，<b>不要</b>拿它做任何判断或展示成精确进度；
+ * 「已取消」按 0% 展示。
+ * <p>
+ * 若将来需要真实进度（如已运输里程、已处置吨数），必须新增字段而不是改这里的映射。
+ */
+function statusPercent(status) {
+  const map = { 1: 10, 2: 30, 3: 60, 4: 80, 5: 100, 6: 0 }
+  return map[status] ?? 0
 }
 </script>
 

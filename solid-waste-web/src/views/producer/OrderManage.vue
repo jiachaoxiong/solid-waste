@@ -19,8 +19,10 @@
       <el-table :data="tableData" stripe>
         <el-table-column prop="wasteName" label="固废名称" min-width="140" />
         <el-table-column prop="disposerName" label="处置企业" min-width="160" />
-        <el-table-column prop="quantity" label="处置量(吨)" width="100" align="center" />
-        <el-table-column prop="price" label="报价(元)" width="100" align="center" />
+        <!-- 字段名取自后端 DisposalOrderVO（extends DisposalOrder）：处置量=agreedQuantity、报价=quotedPrice。
+             这里曾经写 quantity / price —— 两个键后端都不返回，所以这两列**永远是空的**。 -->
+        <el-table-column prop="agreedQuantity" label="处置量(吨)" width="110" align="center" />
+        <el-table-column prop="quotedPrice" label="报价(元)" width="110" align="center" />
         <el-table-column prop="status" label="状态" width="100" align="center">
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)">{{ statusText(row.status) }}</el-tag>
@@ -75,8 +77,8 @@
       <el-descriptions v-if="currentOrder" :column="2" border>
         <el-descriptions-item label="固废名称">{{ currentOrder.wasteName }}</el-descriptions-item>
         <el-descriptions-item label="处置企业">{{ currentOrder.disposerName }}</el-descriptions-item>
-        <el-descriptions-item label="处置量(吨)">{{ currentOrder.quantity }}</el-descriptions-item>
-        <el-descriptions-item label="报价(元)">{{ currentOrder.price }}</el-descriptions-item>
+        <el-descriptions-item label="处置量(吨)">{{ currentOrder.agreedQuantity }}</el-descriptions-item>
+        <el-descriptions-item label="报价(元)">{{ currentOrder.quotedPrice }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentOrder.status) }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ currentOrder.createTime }}</el-descriptions-item>
         <el-descriptions-item label="处置方案" :span="2">{{ currentOrder.planContent || '--' }}</el-descriptions-item>
