@@ -3,6 +3,15 @@
     <PageHeader title="运输路线" description="查看和管理固废运输路线" />
 
     <div v-loading="loading">
+      <!--
+        ⚠️ 字段名取自后端 RouteResultVO（`GET /api/disposer/route/order/{orderId}`），它只有
+        distanceKm / estimatedHours / estimatedCost / routeDetail / fromCache 五个字段。
+        原先这里读的是 `distance` 与 `duration` —— 两个键后端都不返回，于是「总距离」
+        「预计耗时」恒为空白、只剩单位（公里/小时）挂在页面上。
+        下面「起终点信息」与「路线节点」读的 startAddress/startLng/nodes 等字段后端**从未提供**
+        （计算时它们确实存在于请求参数里，但没有回填进返回的 VO），属待决策的功能缺口，
+        见账本第 29 条 —— 要么后端补齐这些字段，要么把这两块从界面上撤掉。
+      -->
       <!-- 路线概览 -->
       <el-card v-if="routeData" style="margin-bottom:20px">
         <template #header><span>运输路线概览</span></template>
@@ -10,13 +19,13 @@
           <el-col :span="6">
             <div class="metric-card">
               <div class="metric-label">总距离</div>
-              <div class="metric-value">{{ routeData.distance }} <small>公里</small></div>
+              <div class="metric-value">{{ routeData.distanceKm }} <small>公里</small></div>
             </div>
           </el-col>
           <el-col :span="6">
             <div class="metric-card">
               <div class="metric-label">预计耗时</div>
-              <div class="metric-value">{{ routeData.duration }} <small>小时</small></div>
+              <div class="metric-value">{{ routeData.estimatedHours }} <small>小时</small></div>
             </div>
           </el-col>
           <el-col :span="6">
@@ -110,9 +119,10 @@ onMounted(async () => {
     orderInfo.value = orderRes.data
   } catch (e) {
     // 如果路线API失败，构造默认展示数据
+    // ⚠️ 键名必须与 RouteResultVO 一致，否则失败时连这个兜底对象也渲染成空白
     routeData.value = {
-      distance: '--',
-      duration: '--',
+      distanceKm: '--',
+      estimatedHours: '--',
       estimatedCost: '--',
       carbonEmission: '--',
       startAddress: '--',
