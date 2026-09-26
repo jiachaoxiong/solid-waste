@@ -52,7 +52,8 @@ const order = {
   wasteName: '钢渣',
   producerName: '北京建筑集团',
   agreedQuantity: 1,
-  quotedPrice: 1000
+  quotedPrice: 1000,
+  declaredDistance: 25.5
 }
 
 describe('运输路线页 TransportRoute', () => {
@@ -70,10 +71,14 @@ describe('运输路线页 TransportRoute', () => {
     await flushPromises()
 
     const text = wrapper.text()
-    // 「总距离」「预计耗时」必须显示真实数值，而不是只剩"公里/小时"两个字
+    // 系统估算的几个数字必须显示出来，而不是只剩"公里/小时"两个字
     expect(text).toContain('120.5')
     expect(text).toContain('2.01')
     expect(text).toContain('964')
+    // 申报里程同时展示，并与系统估算分开标注
+    expect(text).toContain('25.5')
+    expect(text).toContain('处置企业申报')
+    expect(text).toContain('系统估算距离')
     // 起终点信息里的订单侧数据
     expect(text).toContain('钢渣')
     expect(text).toContain('北京建筑集团')
@@ -104,15 +109,19 @@ describe('运输路线页 TransportRoute', () => {
     expect(wrapper.text()).toContain('北京建筑集团')
   })
 
-  it('路线失败时不再伪造"正常的空数据"：指标卡不渲染', async () => {
+  it('路线失败时不再伪造"正常的空数据"：系统估算显示 --，但申报里程仍在', async () => {
     calculateRouteByOrder.mockRejectedValue(new Error('订单不存在'))
     getOrderDetail.mockResolvedValue({ data: order })
 
     const wrapper = await mountPage()
     await flushPromises()
 
-    // 「运输路线概览」这张卡在失败时必须整块消失，而不是显示 4 个 `--`
-    expect(wrapper.text()).not.toContain('运输路线概览')
+    const text = wrapper.text()
+    // 概览卡在失败时不再整块消失：申报里程来自订单详情，与路线接口无关，仍应展示
+    expect(text).toContain('运输路线概览')
+    expect(text).toContain('25.5')
+    // 系统估算那三张卡必须是 --（"算不出来"），不能渲染成 0 冒充结果
+    expect(text).not.toContain('预估成本 0')
   })
 
   it('两个接口都失败时也要能渲染并给出提示，而不是白屏', async () => {
@@ -126,7 +135,7 @@ describe('运输路线页 TransportRoute', () => {
     expect(wrapper.text()).toContain('无法计算运输路线')
   })
 
-  it('距离为 0 时要解释原因（起终点按城市中心点兜底后重合，不是算错）', async () => {
+  it('系统估算为 0 时要解释原因，并指向申报里程（同城两端按城市中心点兜底后重合）', async () => {
     // 后端在缺少精确坐标时会按城市中心点兜底；同城两端因此是同一个点
     calculateRouteByOrder.mockResolvedValue({
       data: { distanceKm: 0, estimatedHours: 0, estimatedCost: 0, fromCache: false }
@@ -136,8 +145,25 @@ describe('运输路线页 TransportRoute', () => {
     const wrapper = await mountPage()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('起终点距离为 0')
-    expect(wrapper.text()).toContain('城市')
+    const text = wrapper.text()
+    expect(text).toContain('系统估算距离为 0')
+    expect(text).toContain('城市')
+    // 解释里必须把用户引到真正可用的那个数（申报里程）
+    expect(text).toContain('以申报的 25.5 公里为准')
+    // 估算为 0 时，耗时/成本不能渲染成 0 —— 那是"算不出来"，不是"0 小时/0 元"
+    expect(text).not.toContain('预估成本 0')
+  })
+
+  it('系统估算为 0 且订单未申报里程时，只解释、不编造数字', async () => {
+    calculateRouteByOrder.mockResolvedValue({
+      data: { distanceKm: 0, estimatedHours: 0, estimatedCost: 0, fromCache: false }
+    })
+    getOrderDetail.mockResolvedValue({ data: { ...order, declaredDistance: null } })
+
+    const wrapper = await mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('未申报运输里程')
   })
 
   it('距离正常时不应出现 0 公里的解释', async () => {
@@ -149,6 +175,6 @@ describe('运输路线页 TransportRoute', () => {
     const wrapper = await mountPage()
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('起终点距离为 0')
+    expect(wrapper.text()).not.toContain('系统估算距离为 0')
   })
 })

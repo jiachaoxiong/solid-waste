@@ -200,6 +200,9 @@ class DisposalServiceImplTest {
             dto.setPlanContent("将建筑渣土加工为再生骨料");
             dto.setQuotedPrice(new BigDecimal("5000"));
             dto.setAgreedQuantity(new BigDecimal("100"));
+            dto.setEstimatedDays(7);
+            dto.setPlanRemark("需提前一天预约进场");
+            dto.setDeclaredDistance(new BigDecimal("25.5"));
 
             // When
             DisposalOrderVO result = disposalService.submitPlan(disposerUserId, dto);
@@ -215,6 +218,13 @@ class DisposalServiceImplTest {
             assertThat(order.getStatus()).isEqualTo(OrderStatusEnum.PENDING.getCode());
             assertThat(order.getOrderNo()).startsWith("SW");
             assertThat(order.getQuotedPrice()).isEqualTo(new BigDecimal("5000"));
+
+            // V3/V4 补的字段必须逐个落到实体上。
+            // submitPlan 是**逐个 setter 赋值**（不像别处用 BeanUtil.copyProperties），
+            // DTO 每加一个字段就得同步加一行 —— 漏了不会报错，只会表现为"前端填了、库里没有值"。
+            assertThat(order.getEstimatedDays()).isEqualTo(7);
+            assertThat(order.getPlanRemark()).isEqualTo("需提前一天预约进场");
+            assertThat(order.getDeclaredDistance()).isEqualByComparingTo("25.5");
 
             // 验证通过「条件更新」原子占用固废（而不是先查后改，避免并发重复接单）
             verify(wasteInfoMapper).update(isNull(), any(LambdaUpdateWrapper.class));

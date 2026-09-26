@@ -87,6 +87,8 @@
         <el-descriptions-item label="处置量(吨)">{{ currentOrder.agreedQuantity }}</el-descriptions-item>
         <el-descriptions-item label="报价(元/吨)">{{ currentOrder.quotedPrice }}</el-descriptions-item>
         <el-descriptions-item label="预计周期(天)">{{ currentOrder.estimatedDays ?? '--' }}</el-descriptions-item>
+        <!-- 处置企业申报的运输里程（不是系统按坐标估算的 estimatedDistance） -->
+        <el-descriptions-item label="运输里程(公里)">{{ currentOrder.declaredDistance ?? '--' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentOrder.status) }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ currentOrder.createTime }}</el-descriptions-item>
         <el-descriptions-item label="处置方案" :span="2">{{ currentOrder.planContent || '--' }}</el-descriptions-item>

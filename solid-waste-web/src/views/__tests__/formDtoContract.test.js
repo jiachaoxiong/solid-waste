@@ -386,6 +386,7 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       const numbers = wrapper.findAll('.el-input-number input')
       await numbers[1].setValue('1005')   // 报价(元/吨)
       await numbers[2].setValue('7')      // 预计周期(天)
+      await numbers[3].setValue('25.5')   // 运输里程(公里) —— 处置企业申报值（V4 新增）
       await flushPromises()
 
       const btn = wrapper.findAll('button').filter((b) => b.text().trim() === '提交方案')
@@ -407,6 +408,9 @@ describe('企业信息表单与后端 DTO 的字段契约', () => {
       expect(Number(payload.quotedPrice)).toBe(1005)
       expect(payload.wasteId).toBe(22)
       expect(payload.planContent).toBe('采用磁选+破碎工艺，预计7天完成')
+      // 申报运输里程：V4 新增，由处置企业填。系统按坐标算的那条路同城必然得 0，
+      // 所以这个值才是「运输路线」页主展示的里程 —— 它必须在请求体里发出去。
+      expect(Number(payload.declaredDistance)).toBe(25.5)
     })
 
     it('表单声明的字段名都必须能在 DTO 里找到（estimatedDays/remark 为待决策项）', async () => {

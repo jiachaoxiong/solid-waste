@@ -246,6 +246,9 @@ public class DisposalServiceImpl implements DisposalService {
         // 保证不了 DTO 到实体的这一步。
         order.setEstimatedDays(dto.getEstimatedDays());
         order.setPlanRemark(dto.getPlanRemark());
+        // 申报运输里程：由处置企业填写。系统算的 estimatedDistance 要到「运输路线」页
+        // 调路线接口时才写回，且同城会算成 0，所以这里的申报值才是页面上主展示的里程。
+        order.setDeclaredDistance(dto.getDeclaredDistance());
         order.setStatus(OrderStatusEnum.PENDING.getCode());
         orderMapper.insert(order);
 

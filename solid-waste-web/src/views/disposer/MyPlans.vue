@@ -73,6 +73,8 @@
         <el-descriptions-item label="处置量(吨)">{{ currentPlan.agreedQuantity }}</el-descriptions-item>
         <el-descriptions-item label="报价(元/吨)">{{ currentPlan.quotedPrice }}</el-descriptions-item>
         <el-descriptions-item label="预计周期(天)">{{ currentPlan.estimatedDays ?? '--' }}</el-descriptions-item>
+        <!-- 申报里程：处置企业自己填的，与系统估算的 estimatedDistance 不是一回事 -->
+        <el-descriptions-item label="运输里程(公里)">{{ currentPlan.declaredDistance ?? '--' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentPlan.status) }}</el-descriptions-item>
         <el-descriptions-item label="提交时间">{{ currentPlan.createTime }}</el-descriptions-item>
         <el-descriptions-item label="方案内容" :span="2">{{ currentPlan.planContent || '--' }}</el-descriptions-item>

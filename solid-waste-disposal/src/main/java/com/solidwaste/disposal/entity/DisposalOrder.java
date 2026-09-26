@@ -73,7 +73,7 @@ public class DisposalOrder extends BaseEntity {
     /** 运输路线(JSON) */
     private String transportRoute;
 
-    /** 预计距离(公里) */
+    /** 预计距离(公里) —— 系统按起终点坐标估算的直线距离（与 declaredDistance 区分：那个是申报值） */
     private BigDecimal estimatedDistance;
 
     /** 预估运输成本(元) */
@@ -86,6 +86,21 @@ public class DisposalOrder extends BaseEntity {
      * 注意与 {@link #completeTime} 的区别：本字段是**事前承诺**，后者是**事后事实**。
      */
     private Integer estimatedDays;
+
+    /**
+     * 申报运输里程(公里) —— 处置企业在提交方案时填写的运输距离
+     * <p>
+     * 由 V4 迁移补上的列。<b>与 {@link #estimatedDistance} 是两列，不要混用</b>：
+     * <ul>
+     *   <li>{@code estimatedDistance} 是 {@code RouteServiceImpl} 按起终点经纬度算出的
+     *       <b>系统估算</b>（Haversine 直线距离，会写回本表）；</li>
+     *   <li>本字段是处置企业<b>申报</b>的值。之所以需要它：系统没有可靠的坐标来源 ——
+     *       按城市兜底时同城两端会落成同一个点，算出来的距离恒为 0；
+     *       而处置企业本来就清楚这条路线，由它申报比系统瞎猜更可信。</li>
+     * </ul>
+     * 因此两者来源、可信度都不同，页面上必须分开标注（申报值 / 系统估算），不可互相冒充。
+     */
+    private BigDecimal declaredDistance;
 
     /**
      * 方案备注 —— 处置企业提交方案时填写的说明

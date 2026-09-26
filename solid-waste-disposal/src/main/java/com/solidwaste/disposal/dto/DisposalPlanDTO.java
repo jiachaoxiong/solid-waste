@@ -75,4 +75,21 @@ public class DisposalPlanDTO {
      * 两者概念不同（事前说明 vs 事后评价）、作者也不同，因此分开存。
      */
     private String planRemark;
+
+    /**
+     * 申报运输里程(公里) —— 处置企业申报的运输距离
+     * <p>
+     * V4 迁移补上了专门的库列 {@code t_disposal_order.declared_distance}。
+     * <p>
+     * <b>为什么需要"人申报"而不是系统算</b>：系统算距离依赖起终点经纬度，而本系统
+     * 从来没有可靠的坐标来源（前端没有录入坐标的输入框；按城市兜底时同城两端会落成
+     * 同一个城市中心点，距离恒为 0）。处置企业本来就清楚这条路，由它申报更可信。
+     * <p>
+     * <b>非必填</b>：与 {@link #estimatedDays} 同样处理 —— 前端表单做了必填校验，
+     * 后端不强制，以免历史/接口调用方因缺这个可选信息而无法提交方案。
+     * <p>
+     * 注意与订单上的 {@code estimatedDistance}（系统估算的直线距离）是两回事，
+     * 展示时必须分开标注，不可互相冒充。
+     */
+    private BigDecimal declaredDistance;
 }

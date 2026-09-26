@@ -43,6 +43,16 @@
         <el-form-item label="预计周期(天)" prop="estimatedDays">
           <el-input-number v-model="form.estimatedDays" :min="1" style="width:200px" />
         </el-form-item>
+        <!--
+          「申报运输里程」由处置企业自己填，不是系统算的。
+          之所以要人报：本系统没有可靠的经纬度来源（前端没有录入坐标的输入框），
+          按城市兜底时同城两端会落成同一个城市中心点，系统算出来恒为 0 公里。
+          你本来就清楚这条路，填一个数比系统瞎猜可信。
+        -->
+        <el-form-item label="运输里程(公里)" prop="declaredDistance">
+          <el-input-number v-model="form.declaredDistance" :min="0.1" :precision="1" style="width:200px" />
+          <span class="hint">你申报的运输距离，将显示在「运输路线」页（系统估算不可用时以它为准）</span>
+        </el-form-item>
         <el-form-item label="备注" prop="planRemark">
           <el-input v-model="form.planRemark" type="textarea" :rows="2" placeholder="其他需要说明的信息" />
         </el-form-item>
@@ -97,6 +107,10 @@ const wasteInfo = ref(null)
  * 后端没有对应字段/列而填了不落库，V3 迁移后已各自有列（`estimated_days` / `plan_remark`）。
  * 注意备注用的是**独立的 plan_remark 列**而不是订单已有的 remark ——
  * 后者是「评价备注」，完成订单时会被评价内容整列覆盖。
+ *
+ * `declaredDistance`（运输里程）是 V4 迁移补的列，**由处置企业申报**：
+ * 系统那条"按坐标算直线距离"的路在同城场景下必然得出 0（两端都退化成城市中心点），
+ * 所以里程改为以申报值为准，系统估算只作为交叉参考。
  */
 const form = reactive({
   wasteId: null,          // 固废 ID
@@ -105,6 +119,7 @@ const form = reactive({
   quotedPrice: null,      // 报价(元/吨)     —— 对应后端 quotedPrice
   planContent: '',        // 方案详细内容
   estimatedDays: null,    // 预计周期(天)
+  declaredDistance: null, // 申报运输里程(公里) —— 对应后端 declaredDistance
   planRemark: ''          // 方案备注 —— 对应后端 planRemark（独立的 plan_remark 列）
 })
 
@@ -128,7 +143,10 @@ const rules = {
   agreedQuantity: [{ required: true, message: '请输入可处置量', trigger: 'blur' }],
   quotedPrice: [{ required: true, message: '请输入报价', trigger: 'blur' }],
   planContent: [{ required: true, message: '请输入方案内容', trigger: 'blur' }],
-  estimatedDays: [{ required: true, message: '请输入预计周期', trigger: 'blur' }]
+  estimatedDays: [{ required: true, message: '请输入预计周期', trigger: 'blur' }],
+  // 前端必填、后端不强制（与 estimatedDays 一致）：报文里缺它不影响提交，
+  // 但界面要求填，才能保证「运输路线」页总有里程可显示
+  declaredDistance: [{ required: true, message: '请输入运输里程', trigger: 'blur' }]
 }
 
 onMounted(async () => {
