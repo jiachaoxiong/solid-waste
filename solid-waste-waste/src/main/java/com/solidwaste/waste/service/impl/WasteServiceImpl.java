@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.enums.CityGeoEnum;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import com.solidwaste.waste.dto.WasteDetailVO;
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -122,11 +124,13 @@ public class WasteServiceImpl implements WasteService {
     public void publish(Long producerId, WastePublishDTO dto) {
         WasteInfo wasteInfo = new WasteInfo();
         // DTO 与实体同名字段反射拷贝；DTO 中不含 producerId/status/publishTime，所以随后必须显式补齐
-        BeanUtil.copyProperties(dto, wasteInfo);
+        // 坐标单独处理（见 applyCoordinates），因此先排除、避免"拷贝成 null 再推导"的隐式依赖
+        BeanUtil.copyProperties(dto, wasteInfo, "longitude", "latitude");
         // 归属取自服务端换算结果而不是客户端入参 —— 这是防止冒用他人企业名义发布固废的关键
         wasteInfo.setProducerId(producerId);
         wasteInfo.setStatus(1); // 待处置
         wasteInfo.setPublishTime(LocalDateTime.now());
+        applyCoordinates(wasteInfo, dto, null, null);
         // 本方法只有一条写语句，@Transactional 在此并非必需，保留是为与同类写方法保持一致、便于后续扩展
         wasteInfoMapper.insert(wasteInfo);
     }
@@ -167,8 +171,55 @@ public class WasteServiceImpl implements WasteService {
         assertWasteOwner(wasteInfo, producerUserId);
         // 忽略不可修改字段：id、producerId、createTime、status、publishTime
         // 这些字段决定数据归属与生命周期，必须由服务端流程控制，不能由客户端请求体覆盖
-        BeanUtil.copyProperties(dto, wasteInfo, "id", "producerId", "createTime", "status", "publishTime");
+        // 坐标也从拷贝中排除：表单里根本没有经纬度输入框，交给 copyProperties 会把库中原值冲成 null
+        BigDecimal originLng = wasteInfo.getLongitude();
+        BigDecimal originLat = wasteInfo.getLatitude();
+        BeanUtil.copyProperties(dto, wasteInfo, "id", "producerId", "createTime", "status", "publishTime",
+                "longitude", "latitude");
+        applyCoordinates(wasteInfo, dto, originLng, originLat);
         wasteInfoMapper.updateById(wasteInfo);
+    }
+
+    /**
+     * 补齐固废的经纬度 —— 前端没有录入坐标的输入框，只能由服务端推导
+     * <p>
+     * <b>优先级：DTO 显式传入 &gt; 库中原值 &gt; 产生企业的坐标 &gt; 产生企业所在城市的中心点。</b>
+     * <p>
+     * 为什么取"产生企业"而不是"所在城市"：种子数据里固废坐标本来就≈其产生企业的坐标
+     * （同一厂区，只有数百米级偏移），这是既有约定而不是本方法新造的口径。
+     * 取企业坐标还能顺带继承将来更精确的厂址坐标。
+     * <p>
+     * <b>为什么必须保留原值</b>：{@link CityGeoEnum} 给出的是城市中心点，同城起终点会算出 0 公里。
+     * 它只能填补空缺，绝不能把已有的精确坐标降级成城市中心点。
+     *
+     * @param target    待落库的固废实体（坐标字段已被排除在 copyProperties 之外）
+     * @param dto       请求体，用于识别调用方是否显式指定了坐标
+     * @param originLng 更新场景下库中的原经度（新建时为 null）
+     * @param originLat 更新场景下库中的原纬度（新建时为 null）
+     */
+    private void applyCoordinates(WasteInfo target, WastePublishDTO dto,
+                                  BigDecimal originLng, BigDecimal originLat) {
+        BigDecimal lng = dto.getLongitude() != null ? dto.getLongitude() : originLng;
+        BigDecimal lat = dto.getLatitude() != null ? dto.getLatitude() : originLat;
+
+        // 缺任意一个都视为"没有坐标"：经纬度必须成对
+        if (lng == null || lat == null) {
+            ProducerEnterprise producer = producerEnterpriseMapper.selectById(target.getProducerId());
+            if (producer != null && producer.getLongitude() != null && producer.getLatitude() != null) {
+                lng = producer.getLongitude();
+                lat = producer.getLatitude();
+            } else if (producer != null) {
+                // 企业自己也是老数据（坐标为空）时，退到企业所在城市的中心点
+                CityGeoEnum geo = CityGeoEnum.resolve(producer.getCity());
+                if (geo != null) {
+                    lng = geo.getLongitude();
+                    lat = geo.getLatitude();
+                }
+            }
+        }
+
+        target.setLongitude(lng);
+        target.setLatitude(lat);
     }
 
     /**

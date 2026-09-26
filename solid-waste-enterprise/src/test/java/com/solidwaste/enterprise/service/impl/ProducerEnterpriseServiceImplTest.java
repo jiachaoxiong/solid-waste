@@ -170,6 +170,99 @@ class ProducerEnterpriseServiceImplTest {
     }
 
     @Nested
+    @DisplayName("保存时补齐坐标与省份（表单里没有这两个输入框）")
+    class LocationDefaults {
+
+        @Test
+        @DisplayName("新增：只填了城市 → 按城市带出坐标，并把省份补成统计口径的简称")
+        void shouldDeriveCoordinatesFromCityOnCreate() {
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            ProducerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);
+            dto.setLatitude(null);
+            dto.setProvince(null);
+            dto.setCity("石家庄市");
+
+            producerService.updateEnterprise(100L, dto);
+
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).insert(captor.capture());
+            ProducerEnterprise saved = captor.getValue();
+
+            // 坐标来自 CityGeoEnum 的石家庄市中心点
+            assertThat(saved.getLongitude()).isEqualByComparingTo("114.5149");
+            assertThat(saved.getLatitude()).isEqualByComparingTo("38.0428");
+            // 省份用简称而不是"河北省" —— 统计模块按 {"北京","天津","河北"} 等值匹配，带后缀就会被漏算
+            assertThat(saved.getProvince()).isEqualTo("河北");
+        }
+
+        @Test
+        @DisplayName("更新：库中原有精确坐标不能被城市中心点覆盖")
+        void shouldKeepExistingPreciseCoordinatesOnUpdate() {
+            // 库里已经有一条精确坐标（例如将来由地图选点写入，或种子数据）
+            testEnterprise.setLongitude(new BigDecimal("116.2157000"));
+            testEnterprise.setLatitude(new BigDecimal("39.9100000"));
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testEnterprise);
+
+            ProducerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);   // 表单不提交坐标
+            dto.setLatitude(null);
+
+            producerService.updateEnterprise(100L, dto);
+
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).updateById(captor.capture());
+            ProducerEnterprise updated = captor.getValue();
+
+            // 关键：绝不能被"北京市中心点"（116.4074/39.9042）顶掉，
+            // 否则会把有意义的厂址坐标降级成城市中心点，同城路线直接变成 0 公里
+            assertThat(updated.getLongitude()).isEqualByComparingTo("116.2157000");
+            assertThat(updated.getLatitude()).isEqualByComparingTo("39.9100000");
+        }
+
+        @Test
+        @DisplayName("调用方显式传入坐标时以传入值为准")
+        void shouldPreferExplicitCoordinates() {
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testEnterprise);
+
+            ProducerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(new BigDecimal("114.5200"));
+            dto.setLatitude(new BigDecimal("38.0500"));
+
+            producerService.updateEnterprise(100L, dto);
+
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("114.5200");
+        }
+
+        @Test
+        @DisplayName("城市不认识时（京津冀以外/为空）不报错，坐标保持原样")
+        void shouldNotFailWhenCityUnknown() {
+            when(producerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            ProducerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);
+            dto.setLatitude(null);
+            dto.setProvince(null);
+            dto.setCity("上海市");
+
+            producerService.updateEnterprise(100L, dto);
+
+            ArgumentCaptor<ProducerEnterprise> captor = ArgumentCaptor.forClass(ProducerEnterprise.class);
+            verify(producerMapper).insert(captor.capture());
+            ProducerEnterprise saved = captor.getValue();
+
+            assertThat(saved.getLongitude()).isNull();
+            assertThat(saved.getLatitude()).isNull();
+            assertThat(saved.getProvince()).isNull();
+            // 但企业本身必须照常保存成功
+            assertThat(saved.getEnterpriseName()).isEqualTo("北京化工有限公司");
+        }
+    }
+
+    @Nested
     @DisplayName("按ID查询企业信息 getEnterpriseById()")
     class GetEnterpriseById {
 

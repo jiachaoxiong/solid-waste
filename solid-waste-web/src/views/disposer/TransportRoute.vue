@@ -19,6 +19,22 @@
       />
 
       <!--
+        ⚠️ 距离为 0 不是"算错了"：当起终点都没有精确坐标时，后端会按**城市中心点**兜底，
+        而同城两端解析到的是同一个点 —— 于是距离恒为 0。
+        （2026-09-26 实测：订单 38 是北京→北京，两端都退化成 116.4074/39.9042。）
+        这里必须解释清楚，否则用户只会看到一个莫名其妙的「0 公里」。
+      -->
+      <el-alert
+        v-if="routeData && !routeData.distanceKm"
+        type="info"
+        show-icon
+        :closable="false"
+        title="起终点距离为 0"
+        description="起终点解析到了同一个坐标。系统在缺少精确经纬度时会按「所在城市」的中心点估算，同城两端因此重合。如需真实里程，请先补全企业与固废的精确坐标。"
+        style="margin-bottom:16px"
+      />
+
+      <!--
         ⚠️ 字段名取自后端 RouteResultVO（`GET /api/disposer/route/order/{orderId}`），它只有
         distanceKm / estimatedHours / estimatedCost / routeDetail / fromCache 五个字段。
         原先这里读的是 `distance` 与 `duration` —— 两个键后端都不返回，于是「总距离」

@@ -4,6 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.enums.AuditStatusEnum;
+import com.solidwaste.common.enums.CityGeoEnum;
 import com.solidwaste.enterprise.dto.DisposerEnterpriseDTO;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
@@ -16,6 +17,8 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
 
 /**
  * 处置企业服务实现
@@ -145,17 +148,64 @@ public class DisposerEnterpriseServiceImpl implements DisposerEnterpriseService 
             enterprise = new DisposerEnterprise();
             // 归属由服务端写入（DTO 中刻意没有 userId），防止客户端伪造企业归属
             enterprise.setUserId(userId);
-            BeanUtil.copyProperties(dto, enterprise);
+            // 坐标与省份单独处理（见 applyLocationDefaults），因此从拷贝中排除
+            BeanUtil.copyProperties(dto, enterprise, "longitude", "latitude");
             enterprise.setAuditStatus(0);  // 新企业设为待审核
+            applyLocationDefaults(enterprise, dto, null, null);
             // createTime/updateTime/createdBy 由 MetaObjectHandler 自动填充，无需手工赋值
             disposerMapper.insert(enterprise);
         } else {
             // 更新已有企业信息——跳过 id/userId/createTime 避免覆盖关键字段
             // 覆盖 id 会误改他行；覆盖 userId 相当于把企业过户；覆盖 createTime 破坏审计留痕
-            BeanUtil.copyProperties(dto, enterprise, "id", "userId", "createTime");
+            // 坐标同样排除：表单里没有这两个输入框，交给 copyProperties 会把库中原值冲成 null
+            BigDecimal originLng = enterprise.getLongitude();
+            BigDecimal originLat = enterprise.getLatitude();
+            BeanUtil.copyProperties(dto, enterprise, "id", "userId", "createTime", "longitude", "latitude");
             enterprise.setAuditStatus(0);  // 修改后需重新审核
+            applyLocationDefaults(enterprise, dto, originLng, originLat);
             disposerMapper.updateById(enterprise);
         }
+    }
+
+    /**
+     * 补齐经纬度与省份 —— 这两个字段前端表单里没有，只能由服务端推导
+     * <p>
+     * <b>优先级：DTO 显式传入 &gt; 库中原值 &gt; 按「所在城市」推导。</b>
+     * <ul>
+     *   <li>为什么不能"有城市就用城市坐标"：{@link CityGeoEnum} 给的是<b>城市中心点</b>，
+     *       同城两端会算出 0 公里。它只能用于<b>填补空缺</b>，
+     *       绝不能覆盖种子数据/将来由地图选点写入的精确坐标
+     *       —— 运输路线能否算出一条有意义的里程，取决于这里的坐标质量。</li>
+     *   <li>省份沿用同一次推导：统计模块的「地区分布」是拿 {@code province} 与
+     *       {@code {"北京","天津","河北"}} <b>等值匹配</b>的，省份为空的企业在任何地区都不计入
+     *       —— 而前端表单只提交「所在城市」，所以这里必须由城市反查补上。</li>
+     * </ul>
+     *
+     * @param target    待落库的企业实体（已被 copyProperties 填充，但坐标/省份字段被排除在外）
+     * @param dto       请求体，用于识别调用方是否显式指定了坐标
+     * @param originLng 更新场景下库中的原经度（新建时为 null）
+     * @param originLat 更新场景下库中的原纬度（新建时为 null）
+     */
+    private void applyLocationDefaults(DisposerEnterprise target, DisposerEnterpriseDTO dto,
+                                       BigDecimal originLng, BigDecimal originLat) {
+        BigDecimal lng = dto.getLongitude() != null ? dto.getLongitude() : originLng;
+        BigDecimal lat = dto.getLatitude() != null ? dto.getLatitude() : originLat;
+
+        CityGeoEnum geo = CityGeoEnum.resolve(target.getCity());
+        if (geo != null) {
+            // 缺任意一个都视为"没有坐标"：经纬度必须成对，半对毫无意义
+            if (lng == null || lat == null) {
+                lng = geo.getLongitude();
+                lat = geo.getLatitude();
+            }
+            // 省份**一律以城市反查为准**（即使调用方传了值）：该字段前端根本没有输入框，
+            // 传入值不可信；而统计模块是拿 province 与 {"北京","天津","河北"} 精确等值匹配的，
+            // 传成"北京市"（带后缀）就会被静默漏算 —— 这里顺手把口径统一掉。
+            target.setProvince(geo.getProvinceName());
+        }
+
+        target.setLongitude(lng);
+        target.setLatitude(lat);
     }
 
     /**

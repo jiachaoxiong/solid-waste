@@ -2,6 +2,7 @@ package com.solidwaste.transport.service.impl;
 
 import cn.hutool.json.JSONUtil;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.CityGeoEnum;
 import com.solidwaste.common.util.GeoUtil;
 import com.solidwaste.disposal.entity.DisposalOrder;
 import com.solidwaste.disposal.mapper.DisposalOrderMapper;
@@ -201,7 +202,7 @@ public class RouteServiceImpl implements RouteService {
             throw new BusinessException(404, "订单不存在");
         }
 
-        // ★ 下面四处校验是从「抛空指针 → 500 服务器内部错误」改过来的。
+        // ★ 下面这些校验是从「抛空指针 → 500 服务器内部错误」改过来的。
         //   原先坐标缺失时 query 的经纬度保持 null，一路带到 Haversine 公式里才 NPE，
         //   被兜底处理器统一包装成 500「服务器内部错误，请联系管理员」——
         //   用户看到的是一句无法行动的提示，排查方向也被完全带偏。
@@ -213,27 +214,61 @@ public class RouteServiceImpl implements RouteService {
             throw new BusinessException(400,
                     "该订单关联的固废信息不存在（wasteId=" + order.getWasteId() + "），无法计算运输路线");
         }
-        if (waste.getLongitude() == null || waste.getLatitude() == null) {
-            throw new BusinessException(400, "固废的存放位置缺少经纬度坐标，无法计算运输路线");
-        }
 
         DisposerEnterprise disposer = disposerMapper.selectById(order.getDisposerId());
         if (disposer == null) {
             throw new BusinessException(400,
                     "该订单关联的处置企业不存在（disposerId=" + order.getDisposerId() + "），无法计算运输路线");
         }
-        if (disposer.getLongitude() == null || disposer.getLatitude() == null) {
+
+        // 起点坐标的三级降级：固废自身坐标 → 产生企业坐标 → 产生企业所在城市的中心点。
+        // 后两级是为**老数据**准备的：坐标推导是 2026-09-26 才补进保存流程的，
+        // 在此之前创建的企业/固废坐标恒为 NULL，用户不该为了算一次路线而被迫回去重存资料。
+        // ⚠️ 城市中心点只是量级估算，同城两端会得出 0 公里 —— 不要把它当成真实里程。
+        BigDecimal originLng = waste.getLongitude();
+        BigDecimal originLat = waste.getLatitude();
+        if (originLng == null || originLat == null) {
+            ProducerEnterprise producer = producerMapper.selectById(order.getProducerId());
+            if (producer != null) {
+                originLng = producer.getLongitude();
+                originLat = producer.getLatitude();
+                if (originLng == null || originLat == null) {
+                    CityGeoEnum geo = CityGeoEnum.resolve(producer.getCity());
+                    if (geo != null) {
+                        originLng = geo.getLongitude();
+                        originLat = geo.getLatitude();
+                        log.info("固废 {} 与其产生企业均无坐标，起点按城市中心点估算: {}", waste.getId(), producer.getCity());
+                    }
+                }
+            }
+        }
+        if (originLng == null || originLat == null) {
+            throw new BusinessException(400, "固废的存放位置缺少经纬度坐标，无法计算运输路线");
+        }
+
+        // 终点坐标的两级降级：处置企业坐标 → 其所在城市中心点
+        BigDecimal destLng = disposer.getLongitude();
+        BigDecimal destLat = disposer.getLatitude();
+        if (destLng == null || destLat == null) {
+            CityGeoEnum geo = CityGeoEnum.resolve(disposer.getCity());
+            if (geo != null) {
+                destLng = geo.getLongitude();
+                destLat = geo.getLatitude();
+                log.info("处置企业 {} 无坐标，终点按城市中心点估算: {}", disposer.getId(), disposer.getCity());
+            }
+        }
+        if (destLng == null || destLat == null) {
             throw new BusinessException(400, "处置企业的地址缺少经纬度坐标，无法计算运输路线");
         }
 
         RouteQueryDTO query = new RouteQueryDTO();
         // 起点：固废的存放坐标（上面已保证非空）
-        query.setOriginLng(waste.getLongitude());
-        query.setOriginLat(waste.getLatitude());
+        query.setOriginLng(originLng);
+        query.setOriginLat(originLat);
         query.setOriginAddr(waste.getStorageAddress());
         // 终点：处置企业的地址坐标（上面已保证非空）
-        query.setDestLng(disposer.getLongitude());
-        query.setDestLat(disposer.getLatitude());
+        query.setDestLng(destLng);
+        query.setDestLat(destLat);
         query.setDestAddr(disposer.getAddress());
 
         // 复用统一的路线计算方法：这里同样会走 Redis 缓存优先的逻辑

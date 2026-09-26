@@ -4,6 +4,7 @@ import com.solidwaste.common.BusinessException;
 import com.solidwaste.disposal.entity.DisposalOrder;
 import com.solidwaste.disposal.mapper.DisposalOrderMapper;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
+import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
 import com.solidwaste.transport.dto.RouteQueryDTO;
@@ -264,6 +265,7 @@ class RouteServiceImplTest {
             DisposalOrder order = new DisposalOrder();
             order.setId(1L);
             order.setWasteId(22L);
+            order.setProducerId(1L);
             order.setDisposerId(19L);
             when(orderMapper.selectById(1L)).thenReturn(order);
 
@@ -274,6 +276,12 @@ class RouteServiceImplTest {
             // longitude / latitude 保持 null
             when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
 
+            // 处置企业存在（否则会先报"处置企业不存在"），但本用例不会走到终点解析
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(19L);
+            when(disposerMapper.selectById(19L)).thenReturn(disposer);
+
+            // 产生企业查不到（mock 默认返回 null）→ 连降级链也拿不到坐标
             assertThatThrownBy(() -> routeService.calculateRouteByOrder(1L))
                     .isInstanceOf(BusinessException.class)
                     .hasMessageContaining("固废的存放位置缺少经纬度坐标");
@@ -331,6 +339,91 @@ class RouteServiceImplTest {
                     .hasMessageContaining("处置企业不存在");
 
             verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        // ==================== 老数据的坐标降级链 ====================
+        // 坐标推导是 2026-09-26 才补进保存流程的：在此之前创建的企业/固废坐标恒为 NULL，
+        // 用户不该为了算一次路线而回去重存资料。下面两个用例锁定降级链，并显式固定它的已知局限。
+
+        @Test
+        @DisplayName("固废没有坐标时降级用产生企业的坐标（老数据不该算不出路线）")
+        void shouldFallbackToProducerCoordinatesWhenWasteHasNone() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(22L);
+            order.setProducerId(18L);
+            order.setDisposerId(19L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+
+            // 固废没有坐标（老数据）
+            WasteInfo waste = new WasteInfo();
+            waste.setId(22L);
+            waste.setStorageAddress("北京市海淀区");
+            when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
+
+            // 产生企业有坐标（种子级精度）
+            ProducerEnterprise producer = new ProducerEnterprise();
+            producer.setId(18L);
+            producer.setCity("北京市");
+            producer.setLongitude(new BigDecimal("116.1400"));
+            producer.setLatitude(new BigDecimal("39.7300"));
+            when(producerMapper.selectById(18L)).thenReturn(producer);
+
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(19L);
+            disposer.setLongitude(new BigDecimal("117.1901"));
+            disposer.setLatitude(new BigDecimal("39.1252"));
+            when(disposerMapper.selectById(19L)).thenReturn(disposer);
+
+            when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+            when(valueOperations.get(anyString())).thenReturn(null);
+            when(routeMapper.insert(any(TransportRoute.class))).thenReturn(1);
+            when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+
+            RouteResultVO result = routeService.calculateRouteByOrder(1L);
+
+            // 北京(116.14,39.73) → 天津(117.1901,39.1252)，约 120 公里
+            assertThat(result.getDistanceKm()).isBetween(80.0, 160.0);
+        }
+
+        @Test
+        @DisplayName("谁都没有坐标时按城市中心点估算 —— 同城会算出 0 公里（已知局限，用测试固定住）")
+        void shouldFallbackToCityCentroidAndYieldZeroForSameCity() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(22L);
+            order.setProducerId(18L);
+            order.setDisposerId(19L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+
+            WasteInfo waste = new WasteInfo();
+            waste.setId(22L);
+            when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
+
+            // 产生企业也没有坐标，但有城市
+            ProducerEnterprise producer = new ProducerEnterprise();
+            producer.setId(18L);
+            producer.setCity("北京市");
+            when(producerMapper.selectById(18L)).thenReturn(producer);
+
+            // 处置企业同样只有城市，且与产生企业同城
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(19L);
+            disposer.setCity("北京市");
+            when(disposerMapper.selectById(19L)).thenReturn(disposer);
+
+            when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+            when(valueOperations.get(anyString())).thenReturn(null);
+            when(routeMapper.insert(any(TransportRoute.class))).thenReturn(1);
+            when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+
+            RouteResultVO result = routeService.calculateRouteByOrder(1L);
+
+            // 两端都退化成"北京市中心点"这同一个坐标，于是距离为 0。
+            // 这不是 bug 而是城市级坐标的固有精度 —— 页面会给出提示；
+            // 想要有意义的同城里程必须提供更精确的坐标（表单手填/地图选点）。
+            assertThat(result.getDistanceKm()).isZero();
+            assertThat(result.getEstimatedCost()).isZero();
         }
     }
 

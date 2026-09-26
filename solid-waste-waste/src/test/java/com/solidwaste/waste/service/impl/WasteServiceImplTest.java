@@ -148,6 +148,151 @@ class WasteServiceImplTest {
         }
     }
 
+    // ==================== 坐标推导测试 ====================
+    // 背景：前端发布固废的表单里没有经纬度输入框，坐标恒为 NULL，
+    // 而运输路线必须有坐标才能算距离（缺坐标时后端会抛"缺少经纬度坐标"）。
+    // 口径取自种子数据：固废坐标≈其产生企业的坐标。
+
+    @Nested
+    @DisplayName("发布/修改固废时补齐坐标")
+    class CoordinateDefaults {
+
+        /** 构造一个只有城市、没有坐标的产生企业（老数据的样子） */
+        private ProducerEnterprise producerWithCity(String city) {
+            ProducerEnterprise producer = new ProducerEnterprise();
+            producer.setId(1L);
+            producer.setCity(city);
+            return producer;
+        }
+
+        @Test
+        @DisplayName("发布：产生企业有坐标 → 固废继承该坐标（与种子数据同口径）")
+        void shouldInheritProducerCoordinatesOnPublish() {
+            ProducerEnterprise producer = producerWithCity("北京市");
+            producer.setLongitude(new BigDecimal("116.2157000"));
+            producer.setLatitude(new BigDecimal("39.9100000"));
+            when(producerEnterpriseMapper.selectById(1L)).thenReturn(producer);
+            when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("转炉钢渣");
+            dto.setQuantity(BigDecimal.ONE);
+            dto.setStorageAddress("北京市石景山区");
+
+            wasteService.publish(1L, dto);
+
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).insert(captor.capture());
+            WasteInfo saved = captor.getValue();
+
+            assertThat(saved.getLongitude()).isEqualByComparingTo("116.2157000");
+            assertThat(saved.getLatitude()).isEqualByComparingTo("39.9100000");
+        }
+
+        @Test
+        @DisplayName("发布：产生企业也只有城市（老数据）→ 退到城市中心点")
+        void shouldFallbackToCityCentroidOnPublish() {
+            when(producerEnterpriseMapper.selectById(1L)).thenReturn(producerWithCity("唐山市"));
+            when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("铜冶炼渣");
+            dto.setQuantity(BigDecimal.ONE);
+
+            wasteService.publish(1L, dto);
+
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).insert(captor.capture());
+            assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("118.1802");
+            assertThat(captor.getValue().getLatitude()).isEqualByComparingTo("39.6309");
+        }
+
+        @Test
+        @DisplayName("发布：调用方显式传入坐标时以传入值为准")
+        void shouldPreferExplicitCoordinatesOnPublish() {
+            when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("自定义坐标的固废");
+            dto.setQuantity(BigDecimal.ONE);
+            dto.setLongitude(new BigDecimal("115.0000"));
+            dto.setLatitude(new BigDecimal("37.0000"));
+
+            wasteService.publish(1L, dto);
+
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).insert(captor.capture());
+            assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("115.0000");
+            // 显式给了坐标就不该再去查企业
+            verify(producerEnterpriseMapper, never()).selectById(anyLong());
+        }
+
+        @Test
+        @DisplayName("修改：库中原有坐标不能被覆盖（表单不提交经纬度）")
+        void shouldKeepExistingCoordinatesOnUpdate() {
+            WasteInfo existing = new WasteInfo();
+            existing.setId(5L);
+            existing.setProducerId(1L);
+            existing.setLongitude(new BigDecimal("116.2180000"));
+            existing.setLatitude(new BigDecimal("39.9120000"));
+            when(wasteInfoMapper.selectById(5L)).thenReturn(existing);
+
+            // 归属校验走 selectOne（按 userId）；本用例固废原本就有坐标，
+            // 因此**不会**再去查产生企业 —— 多余的 stub 会被 Mockito 判为 UnnecessaryStubbing
+            ProducerEnterprise producer = buildProducerEnterprise(1L, PRODUCER_USER_ID);
+            producer.setCity("北京市");
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(producer);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("废镁碳砖（改名）");
+            dto.setQuantity(new BigDecimal("3"));
+            // 不传经纬度
+
+            wasteService.update(5L, PRODUCER_USER_ID, dto);
+
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).updateById(captor.capture());
+            WasteInfo updated = captor.getValue();
+
+            // 原坐标必须原样保留 —— 若被 copyProperties 冲成 null 再按城市推导，
+            // 精确厂址就降级成城市中心点，同城运输距离会直接变成 0 公里
+            assertThat(updated.getLongitude()).isEqualByComparingTo("116.2180000");
+            assertThat(updated.getLatitude()).isEqualByComparingTo("39.9120000");
+        }
+
+        @Test
+        @DisplayName("修改：原本就没有坐标的老数据，重存一次即可补上（用户无需重新发布）")
+        void shouldBackfillCoordinatesOnUpdateForLegacyRow() {
+            WasteInfo existing = new WasteInfo();
+            existing.setId(22L);
+            existing.setProducerId(1L);
+            // longitude / latitude 保持 null —— 老数据
+            when(wasteInfoMapper.selectById(22L)).thenReturn(existing);
+
+            ProducerEnterprise producer = buildProducerEnterprise(1L, PRODUCER_USER_ID);
+            producer.setCity("北京市");
+            producer.setLongitude(new BigDecimal("116.1400000"));
+            producer.setLatitude(new BigDecimal("39.7300000"));
+            when(producerEnterpriseMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(producer);
+            when(producerEnterpriseMapper.selectById(1L)).thenReturn(producer);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("钢渣");
+            dto.setQuantity(BigDecimal.ONE);
+
+            wasteService.update(22L, PRODUCER_USER_ID, dto);
+
+            ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
+            verify(wasteInfoMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("116.1400000");
+        }
+    }
+
     // ==================== 修改固废测试 ====================
 
     @Nested

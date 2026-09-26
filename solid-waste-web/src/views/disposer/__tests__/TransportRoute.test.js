@@ -125,4 +125,30 @@ describe('运输路线页 TransportRoute', () => {
     expect(wrapper.text()).toContain('运输路线')
     expect(wrapper.text()).toContain('无法计算运输路线')
   })
+
+  it('距离为 0 时要解释原因（起终点按城市中心点兜底后重合，不是算错）', async () => {
+    // 后端在缺少精确坐标时会按城市中心点兜底；同城两端因此是同一个点
+    calculateRouteByOrder.mockResolvedValue({
+      data: { distanceKm: 0, estimatedHours: 0, estimatedCost: 0, fromCache: false }
+    })
+    getOrderDetail.mockResolvedValue({ data: order })
+
+    const wrapper = await mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('起终点距离为 0')
+    expect(wrapper.text()).toContain('城市')
+  })
+
+  it('距离正常时不应出现 0 公里的解释', async () => {
+    calculateRouteByOrder.mockResolvedValue({
+      data: { distanceKm: 25.5, estimatedHours: 0.43, estimatedCost: 204, fromCache: false }
+    })
+    getOrderDetail.mockResolvedValue({ data: order })
+
+    const wrapper = await mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('起终点距离为 0')
+  })
 })

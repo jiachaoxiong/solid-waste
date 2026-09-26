@@ -190,6 +190,87 @@ class DisposerEnterpriseServiceImplTest {
     }
 
     @Nested
+    @DisplayName("保存时补齐坐标与省份（表单里没有这两个输入框）")
+    class LocationDefaults {
+
+        @Test
+        @DisplayName("新增：只填了城市 → 按城市带出坐标，并把省份补成统计口径的简称")
+        void shouldDeriveCoordinatesFromCityOnCreate() {
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            DisposerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);
+            dto.setLatitude(null);
+            dto.setProvince(null);
+            dto.setCity("天津市");
+
+            disposerService.updateEnterprise(200L, dto);
+
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).insert(captor.capture());
+            DisposerEnterprise saved = captor.getValue();
+
+            assertThat(saved.getLongitude()).isEqualByComparingTo("117.1901");
+            assertThat(saved.getLatitude()).isEqualByComparingTo("39.1252");
+            // 省份用简称："天津"而不是"天津市"，否则统计模块的地区分布会漏掉这家企业
+            assertThat(saved.getProvince()).isEqualTo("天津");
+        }
+
+        @Test
+        @DisplayName("更新：库中原有精确坐标不能被城市中心点覆盖（否则运输路线会退化成 0 公里）")
+        void shouldKeepExistingPreciseCoordinatesOnUpdate() {
+            testEnterprise.setLongitude(new BigDecimal("117.3520000"));
+            testEnterprise.setLatitude(new BigDecimal("39.1020000"));
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testEnterprise);
+
+            DisposerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);   // 表单不提交坐标
+            dto.setLatitude(null);
+
+            disposerService.updateEnterprise(200L, dto);
+
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).updateById(captor.capture());
+            DisposerEnterprise updated = captor.getValue();
+
+            assertThat(updated.getLongitude()).isEqualByComparingTo("117.3520000");
+            assertThat(updated.getLatitude()).isEqualByComparingTo("39.1020000");
+        }
+
+        @Test
+        @DisplayName("省份带上后缀也会被归一化：'北京市' → '北京'")
+        void shouldNormalizeProvinceSuffix() {
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(testEnterprise);
+
+            DisposerEnterpriseDTO dto = buildTestDTO(); // 夹具里的 province 正是"北京市"
+            disposerService.updateEnterprise(200L, dto);
+
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getProvince()).isEqualTo("北京");
+        }
+
+        @Test
+        @DisplayName("城市不认识时（京津冀以外/为空）不报错，坐标保持原样")
+        void shouldNotFailWhenCityUnknown() {
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            DisposerEnterpriseDTO dto = buildTestDTO();
+            dto.setLongitude(null);
+            dto.setLatitude(null);
+            dto.setProvince(null);
+            dto.setCity(null);
+
+            disposerService.updateEnterprise(200L, dto);
+
+            ArgumentCaptor<DisposerEnterprise> captor = ArgumentCaptor.forClass(DisposerEnterprise.class);
+            verify(disposerMapper).insert(captor.capture());
+            assertThat(captor.getValue().getLongitude()).isNull();
+            assertThat(captor.getValue().getProvince()).isNull();
+        }
+    }
+
+    @Nested
     @DisplayName("按ID查询企业信息 getEnterpriseById()")
     class GetEnterpriseById {
 
