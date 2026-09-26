@@ -1,5 +1,7 @@
 package com.solidwaste.statistics.service;
 
+import com.solidwaste.statistics.dto.CityStatsVO;
+import com.solidwaste.statistics.dto.OrderTrendVO;
 import com.solidwaste.statistics.dto.OverviewVO;
 import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
@@ -133,4 +135,43 @@ public interface StatisticsService {
      * @return 企业自身口径的概览，字段全部有值，<b>不会为 null</b>
      */
     ProducerOverviewVO getProducerOverview(Long producerEnterpriseId);
+
+    /**
+     * 获取各城市的固废发布量
+     * <p>
+     * 供管理端「数据大屏」的城市柱状图使用。固废表自身没有城市字段，
+     * 因此「固废属于哪个城市」是<b>通过产生企业的 {@code city} 间接归属</b>的。
+     * <p>
+     * <b>口径</b>：固废<b>全表计数</b>（含已下架），与 {@link #getOverview()} 的
+     * {@code totalWastePublished} 一致 —— 各城市之和恒等于该总数。
+     * 产生企业查不到、或其城市为空时，归入「未知」而不是丢弃。
+     * <p>
+     * <b>注意</b>：只返回<b>有固废的城市</b>（不补齐空城市，否则图表坐标轴会被大量 0 撑开），
+     * 按数量降序、数量相同按城市名排序，保证同样数据每次顺序一致。
+     *
+     * @return 城市统计列表；无固废时返回<b>空列表</b>（不是 null）
+     */
+    List<CityStatsVO> getCityStats();
+
+    /**
+     * 获取最近若干个自然月的订单趋势
+     * <p>
+     * 供管理端「数据大屏」的折线图使用。返回的是<b>连续的自然月</b>（含当月），
+     * 中间没有数据的月份补 0，调用方无需自行补齐横轴。
+     * <p>
+     * <b>口径</b>：{@code createdOrders} 按订单 {@code create_time} 归属到发生月（含已取消订单）；
+     * {@code completedOrders} 按 {@code complete_time} 归属。两者<b>都按"事件发生月"</b>，
+     * 不按订单创建月 —— 一笔 6 月创建、9 月完成的订单会同时出现在 6 月的发布量与 9 月的完成量里，
+     * 因此某月「完成 &gt; 发布」是正常现象。
+     * <p>
+     * <b>注意</b>：{@code months} 会被夹到 1~{@link #MAX_TREND_MONTHS} 之间，
+     * 防止调用方传入极大值把整张订单表拉进内存。
+     *
+     * @param months 回溯的月份数（含当月），如 12 表示"最近 12 个自然月"
+     * @return 按月升序排列的趋势列表；订单表为空时返回全 0 的月份序列（长度仍为 months）
+     */
+    List<OrderTrendVO> getOrderTrend(int months);
+
+    /** 趋势图允许回溯的最大月份数 —— 上限保护，避免外部传入超大值导致全表加载 */
+    int MAX_TREND_MONTHS = 24;
 }

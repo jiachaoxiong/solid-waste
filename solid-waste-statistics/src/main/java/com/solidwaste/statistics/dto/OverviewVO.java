@@ -23,6 +23,7 @@ import lombok.Data;
  *   <li>{@code newWasteThisMonth} / {@code completedOrdersThisMonth}：分别按固废的 {@code create_time}
  *       与订单的 {@code complete_time} 落在<b>数据库服务器当前自然月</b>内来过滤，
  *       注意后者统计的是「本月完成的订单」而不是「本月创建的订单」。</li>
+ *   <li>{@code completionRate}：已完成订单数 ÷ 订单全表计数 × 100，<b>分母含已取消订单</b>。</li>
  * </ul>
  * <p>
  * <b>注意</b>：所有字段在实现中都会被显式赋值，<b>不会为 null</b>；
@@ -54,4 +55,18 @@ public class OverviewVO {
 
     /** 本月完成订单数 */
     private Long completedOrdersThisMonth;
+
+    /**
+     * 订单完成率(%) —— 已完成订单数 ÷ 全部订单数 × 100
+     * <p>
+     * <b>口径</b>：分母是订单表<b>全表计数</b>（含已取消 6），与 {@code recyclingRate} 的
+     * "全量做分母"风格一致；分子是状态为「已完成(5)」的订单数。
+     * <p>
+     * <b>为什么补这个字段</b>：前端的「数据大屏」一直显示「订单完成率 0.0%」，
+     * 因为页面读的是 {@code res.data.completionRate}，而本类<b>从来没有这个字段</b> ——
+     * 读不到的字段不会报错，只会安静地变成 {@code undefined}，再被 {@code || 0} 兜成 0.0%。
+     * 属于本工程反复出现的「字段错配」类缺陷（见账本第 35 条），
+     * 现已纳入前端字段契约测试的强制校验范围。
+     */
+    private Double completionRate;
 }

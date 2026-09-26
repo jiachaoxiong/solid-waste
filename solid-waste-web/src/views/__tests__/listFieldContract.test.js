@@ -185,6 +185,39 @@ const CASES = [
     ],
     prefixes: ['row'],
     allowExtra: []
+  },
+  {
+    name: '数据大屏 DataDashboard.vue（管理端）',
+    vue: 'views/admin/DataDashboard.vue',
+    // 五个统计接口：overview / city / category / order-trend / region
+    java: [
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/OverviewVO.java',
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/CityStatsVO.java',
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/OrderTrendVO.java',
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/RegionStatsVO.java'
+    ],
+    // overview 是概览接口解构出来的对象；row 是各列表 map 时的单行入参
+    prefixes: ['overview', 'row'],
+    // 唯一放行项：分类统计接口 `/public/statistics/category` 返回的是
+    // `List<Map<String,Object>>`（key 为 categoryName / categoryCode / wasteCount / totalQuantity / children），
+    // 没有对应的 Java 类型可比对 —— 与该接口自己的类注释警告一致（"模块里最容易踩的坑"）。
+    // 若把该接口改成强类型 VO（CategoryStatsVO），这条 allowExtra 就应当删掉。
+    // 账本第 35 条记录在案。
+    allowExtra: ['categoryName']
+  },
+  {
+    name: '门户首页 Portal.vue（公开）',
+    vue: 'views/Portal.vue',
+    // 三个接口：最新固废列表（WasteDetailVO）/ 平台概览（OverviewVO）/ 三地对比（RegionStatsVO）
+    java: [
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/OverviewVO.java',
+      'solid-waste-statistics/src/main/java/com/solidwaste/statistics/dto/RegionStatsVO.java',
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/dto/WasteDetailVO.java',
+      'solid-waste-waste/src/main/java/com/solidwaste/waste/entity/WasteInfo.java',
+      'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
+    ],
+    prefixes: ['overview', 'row'],
+    allowExtra: []
   }
 ]
 
@@ -344,6 +377,27 @@ describe('列表/详情页字段 ↔ 后端返回字段 的契约', () => {
     expect(
       missing,
       `这些页面有数据表格却没登记契约（请加入 CASES，或在 EXEMPT 里写明为什么无法比对）：${missing.join(', ')}`
+    ).toEqual([])
+  })
+
+  it('每个画 ECharts 图表的页面都必须在 CASES 里登记（防"图表数据是写死的"这类漏检）', () => {
+    // 这条规则来自一次真实漏检：管理端「数据大屏」的四个图表数据全是文件里的常量数组，
+    // 而顶部的「订单完成率」读的是后端**不存在**的 completionRate 字段（静默变成 0.0%）。
+    // 那页既没有 el-table-column 也没有 el-descriptions，正好落在上面那条元保险的盲区里。
+    // 图表页有一个稳定可枚举的特征：它一定 import 了 echarts。
+    const declared = new Set([...CASES.map((c) => c.vue), ...EXEMPT.map((e) => e.vue)])
+    const chartPages = allVueFiles()
+      .filter((f) => /from\s+['"]echarts['"]/.test(stripComments(readFileSync(f, 'utf8'))))
+      .map((f) => relative(SRC, f).replace(/\\/g, '/'))
+      .sort()
+
+    // 自检：扫描器必须真的找到图表页（否则"没扫到所以通过"是假绿）
+    expect(chartPages.length, '应能扫到至少一个使用 echarts 的页面').toBeGreaterThan(0)
+
+    const missing = chartPages.filter((p) => !declared.has(p))
+    expect(
+      missing,
+      `这些页面画了 ECharts 图表却没登记字段契约（图表数据必须来自真实接口，请加入 CASES）：${missing.join(', ')}`
     ).toEqual([])
   })
 })

@@ -56,7 +56,9 @@
         <!-- 数据概览简易图表 -->
         <el-card class="info-card" shadow="hover">
           <template #header><span>📊 京津冀数据概览</span></template>
-          <div ref="regionChartRef" style="height:200px;"></div>
+          <!-- 数据为空时不 init 图表：ECharts 在空容器上初始化会得到尺寸异常的画布 -->
+          <div v-if="regionStats.length" ref="regionChartRef" style="height:200px;"></div>
+          <EmptyState v-else description="暂无地区数据" />
         </el-card>
 
         <!-- 分类导航 -->
@@ -85,12 +87,16 @@
  * 数据来源：
  * - getWasteList()：获取最新固废列表
  * - getOverview()：获取平台总览统计数据
+ * - getRegionStats()：京津冀三地对比（柱状图）
+ *
+ * ⚠️ 本页的柱状图原先写死为 `[128, 86, 242]`，与后端统计接口无关 —— 现改为
+ * 使用 `getRegionStats()` 的真实数据，数据为空时显示"暂无地区数据"而不是假数字。
  */
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { Search } from '@element-plus/icons-vue'
-import { getWasteList, getOverview } from '@/api/public'
+import { getWasteList, getOverview, getRegionStats } from '@/api/public'
 import EmptyState from '@/components/EmptyState.vue'
 
 /** 路由实例 */
@@ -104,6 +110,9 @@ const wasteList = ref([])
 
 /** 区域图表 DOM 引用 */
 const regionChartRef = ref(null)
+
+/** 京津冀三地固废发布量 → `[{ region, waste }]`，来自 statistics/region 接口 */
+const regionStats = ref([])
 
 /** ECharts 图表实例 */
 let chart = null
@@ -136,21 +145,30 @@ const categories = ref([
  * 加载完成后初始化 ECharts 并监听窗口 resize
  */
 onMounted(async () => {
-  try {
-    const [wasteRes, overviewRes] = await Promise.all([
-      getWasteList({ page: 1, size: 10 }),
-      getOverview()
-    ])
-    wasteList.value = wasteRes.data?.records || []
-    if (overviewRes.data) {
-      stats.value = [
-        { label: '产生企业', value: overviewRes.data.totalProducers + '家', icon: '🏭' },
-        { label: '处置企业', value: overviewRes.data.totalDisposers + '家', icon: '♻️' },
-        { label: '固废信息', value: overviewRes.data.totalWastePublished + '条', icon: '📦' },
-        { label: '资源化率', value: (overviewRes.data.recyclingRate || 0).toFixed(1) + '%', icon: '📈' }
-      ]
-    }
-  } catch { /* use defaults */ }
+  // 三个请求互不依赖：用 allSettled，任何一个失败都不影响其它区块渲染
+  const [wasteRes, overviewRes, regionRes] = await Promise.allSettled([
+    getWasteList({ page: 1, size: 10 }),
+    getOverview(),
+    getRegionStats()
+  ])
+
+  if (wasteRes.status === 'fulfilled') {
+    wasteList.value = wasteRes.value.data?.records || []
+  }
+  if (overviewRes.status === 'fulfilled') {
+    const overview = overviewRes.value.data || {}
+    stats.value = [
+      { label: '产生企业', value: overview.totalProducers + '家', icon: '🏭' },
+      { label: '处置企业', value: overview.totalDisposers + '家', icon: '♻️' },
+      { label: '固废信息', value: overview.totalWastePublished + '条', icon: '📦' },
+      { label: '资源化率', value: (overview.recyclingRate || 0).toFixed(1) + '%', icon: '📈' }
+    ]
+  }
+  if (regionRes.status === 'fulfilled') {
+    const rows = regionRes.value.data || []
+    regionStats.value = rows.map((row) => ({ region: row.regionName, waste: row.wasteCount }))
+  }
+
   await nextTick()
   initChart()
   window.addEventListener('resize', handleResize)
@@ -162,22 +180,21 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
 })
 
-/** 初始化京津冀区域 ECharts 柱状图 */
+/** 初始化京津冀区域 ECharts 柱状图（数据来自 statistics/region，不再写死） */
 function initChart() {
   if (!regionChartRef.value) return
   chart = echarts.init(regionChartRef.value)
   chart.setOption({
     tooltip: { trigger: 'axis' },
     grid: { top: 10, right: 10, bottom: 20, left: 40 },
-    xAxis: { type: 'category', data: ['北京', '天津', '河北'], axisLabel: { fontSize: 11 } },
-    yAxis: { type: 'value', show: false },
+    xAxis: { type: 'category', data: regionStats.value.map(r => r.region), axisLabel: { fontSize: 11 } },
+    yAxis: { type: 'value', show: false, minInterval: 1 },
     series: [{
       type: 'bar',
-      data: [
-        { value: 128, itemStyle: { color: '#2D8A56' } },
-        { value: 86, itemStyle: { color: '#3CA96A' } },
-        { value: 242, itemStyle: { color: '#5BBD85' } }
-      ],
+      data: regionStats.value.map((r, index) => ({
+        value: r.waste,
+        itemStyle: { color: ['#2D8A56', '#3CA96A', '#5BBD85'][index] || '#5BBD85' }
+      })),
       barWidth: 24,
       itemStyle: { borderRadius: [4, 4, 0, 0] }
     }]

@@ -7,9 +7,12 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.statistics.dto.CityStatsVO;
+import com.solidwaste.statistics.dto.OrderTrendVO;
 import com.solidwaste.statistics.dto.OverviewVO;
 import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
+import com.solidwaste.statistics.service.StatisticsService;
 import com.solidwaste.waste.entity.WasteCategory;
 import com.solidwaste.waste.entity.WasteInfo;
 import com.solidwaste.waste.mapper.WasteCategoryMapper;
@@ -23,8 +26,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -80,6 +86,11 @@ class StatisticsServiceImplTest {
             completed2.setAgreedQuantity(new BigDecimal("30"));
             when(orderMapper.selectList(any(LambdaQueryWrapper.class)))
                     .thenReturn(List.of(completed1, completed2));
+            // 订单全表计数（含已取消）—— 完成率的分母。
+            // 注意用 any() 而不是 null：getOverview 会两次调用 selectCount，
+            // 一次带"本月完成"的 wrapper、一次传 null 统计全表，两者在 mock 上是同一个方法，
+            // 用 null 精确匹配会与另一次调用冲突并触发 Mockito 的严格桩校验。
+            when(orderMapper.selectCount(any())).thenReturn(8L);
 
             // When
             OverviewVO result = statisticsService.getOverview();
@@ -90,6 +101,25 @@ class StatisticsServiceImplTest {
             assertThat(result.getTotalDisposers()).isEqualTo(5);
             assertThat(result.getTotalWastePublished()).isEqualTo(100);
             assertThat(result.getTotalDisposalQuantity()).isEqualTo(80.0); // 50+30
+            // 完成率 = 已完成 2 ÷ 全部 8 × 100 = 25.0
+            // 这个断言同时守住一类历史缺陷：前端读 completionRate 却取不到值时会静默显示 0.0%
+            assertThat(result.getCompletionRate()).isEqualTo(25.0);
+        }
+
+        @Test
+        @DisplayName("一单都没有时完成率应为 0.0 而不是 NaN")
+        void shouldReturnZeroCompletionRateWhenNoOrders() {
+            when(producerMapper.selectCount(null)).thenReturn(0L);
+            when(disposerMapper.selectCount(null)).thenReturn(0L);
+            when(wasteInfoMapper.selectCount(null)).thenReturn(0L);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+            when(orderMapper.selectCount(any())).thenReturn(0L);
+
+            OverviewVO result = statisticsService.getOverview();
+
+            // 0/0 在浮点下是 NaN，会污染 JSON 序列化结果
+            assertThat(result.getCompletionRate()).isEqualTo(0.0);
+            assertThat(result.getCompletionRate()).isNotNaN();
         }
 
         @Test
@@ -428,6 +458,162 @@ class StatisticsServiceImplTest {
             order.setDisposerId(disposerId);
             order.setStatus(status);
             return order;
+        }
+    }
+
+    // ==================== 各城市固废发布量 ====================
+
+    @Nested
+    @DisplayName("各城市固废发布量 - getCityStats")
+    class GetCityStatsTests {
+
+        @Test
+        @DisplayName("按产生企业所在城市分组，数量降序")
+        void shouldGroupWasteByProducerCity() {
+            ProducerEnterprise beijing = new ProducerEnterprise();
+            beijing.setId(1L);
+            beijing.setCity("北京市");
+            ProducerEnterprise tianjin = new ProducerEnterprise();
+            tianjin.setId(2L);
+            tianjin.setCity("天津市");
+            when(producerMapper.selectList(null)).thenReturn(List.of(beijing, tianjin));
+
+            when(wasteInfoMapper.selectList(null)).thenReturn(List.of(
+                    wasteOf(1L), wasteOf(1L), wasteOf(2L)));
+
+            List<CityStatsVO> stats = statisticsService.getCityStats();
+
+            assertThat(stats).hasSize(2);
+            // 降序：北京市 2 条在前、天津市 1 条在后
+            assertThat(stats.get(0).getCityName()).isEqualTo("北京市");
+            assertThat(stats.get(0).getWasteCount()).isEqualTo(2L);
+            assertThat(stats.get(1).getCityName()).isEqualTo("天津市");
+            assertThat(stats.get(1).getWasteCount()).isEqualTo(1L);
+        }
+
+        @Test
+        @DisplayName("产生企业查不到 / 城市为空时归入「未知」，不丢弃（保证各城市之和等于总数）")
+        void shouldPutUnresolvableWasteIntoUnknownBucket() {
+            ProducerEnterprise noCity = new ProducerEnterprise();
+            noCity.setId(2L);
+            // city 留空
+            when(producerMapper.selectList(null)).thenReturn(List.of(noCity));
+
+            when(wasteInfoMapper.selectList(null)).thenReturn(List.of(
+                    wasteOf(2L),      // 企业存在但没有城市
+                    wasteOf(999L),    // 企业根本查不到
+                    wasteOf(null)));  // producer_id 为 null 的脏数据
+
+            List<CityStatsVO> stats = statisticsService.getCityStats();
+
+            assertThat(stats).hasSize(1);
+            assertThat(stats.get(0).getCityName()).isEqualTo("未知");
+            assertThat(stats.get(0).getWasteCount()).isEqualTo(3L);
+        }
+
+        @Test
+        @DisplayName("数量并列时按城市名排序 —— 保证同样数据每次顺序一致（否则图表会跳动）")
+        void shouldOrderTiesByCityName() {
+            ProducerEnterprise a = new ProducerEnterprise();
+            a.setId(1L);
+            a.setCity("天津市");
+            ProducerEnterprise b = new ProducerEnterprise();
+            b.setId(2L);
+            b.setCity("北京市");
+            when(producerMapper.selectList(null)).thenReturn(List.of(a, b));
+            when(wasteInfoMapper.selectList(null)).thenReturn(List.of(wasteOf(1L), wasteOf(2L)));
+
+            List<CityStatsVO> stats = statisticsService.getCityStats();
+
+            // 数量都是 1，按城市名升序 → 北京市 在 天津市 之前
+            assertThat(stats).extracting(CityStatsVO::getCityName)
+                    .containsExactly("北京市", "天津市");
+        }
+
+        @Test
+        @DisplayName("没有固废时返回空列表而不是 null")
+        void shouldReturnEmptyListWhenNoWaste() {
+            when(producerMapper.selectList(null)).thenReturn(List.of());
+            when(wasteInfoMapper.selectList(null)).thenReturn(List.of());
+
+            assertThat(statisticsService.getCityStats()).isEmpty();
+        }
+
+        private WasteInfo wasteOf(Long producerId) {
+            WasteInfo waste = new WasteInfo();
+            waste.setProducerId(producerId);
+            return waste;
+        }
+    }
+
+    // ==================== 订单月度趋势 ====================
+
+    @Nested
+    @DisplayName("订单月度趋势 - getOrderTrend")
+    class GetOrderTrendTests {
+
+        @Test
+        @DisplayName("返回连续自然月、无数据补 0，长度等于请求的月份数")
+        void shouldReturnContinuousMonthsWithZeroFill() {
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+            List<OrderTrendVO> trend = statisticsService.getOrderTrend(12);
+
+            assertThat(trend).hasSize(12);
+            // 最后一个月就是当月，且是从旧到新的升序
+            assertThat(trend.get(11).getMonth()).isEqualTo(YearMonth.now().toString());
+            assertThat(trend.get(0).getMonth())
+                    .isEqualTo(YearMonth.now().minusMonths(11).toString());
+            assertThat(trend).allSatisfy(row -> {
+                assertThat(row.getCreatedOrders()).isZero();
+                assertThat(row.getCompletedOrders()).isZero();
+            });
+        }
+
+        @Test
+        @DisplayName("按「事件发生月」归属：6月创建、9月完成的订单同时计入两个桶")
+        void shouldAttributeByEventMonth() {
+            LocalDateTime now = LocalDateTime.now();
+            DisposalOrder order = new DisposalOrder();
+            // 3 个月前创建、本月完成
+            order.setCreateTime(now.minusMonths(3));
+            order.setCompleteTime(now);
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(order));
+
+            List<OrderTrendVO> trend = statisticsService.getOrderTrend(12);
+            Map<String, OrderTrendVO> byMonth = trend.stream()
+                    .collect(Collectors.toMap(OrderTrendVO::getMonth, r -> r));
+
+            // 创建数记在 3 个月前那一格，完成数记在当月那一格
+            assertThat(byMonth.get(YearMonth.now().minusMonths(3).toString()).getCreatedOrders())
+                    .isEqualTo(1L);
+            assertThat(byMonth.get(YearMonth.now().toString()).getCompletedOrders())
+                    .isEqualTo(1L);
+            // 因此"某月完成数 > 创建数"是完全正常的，不该被当成数据错误
+            assertThat(byMonth.get(YearMonth.now().toString()).getCreatedOrders()).isZero();
+        }
+
+        @Test
+        @DisplayName("窗口外的月份不会被计入（OR 条件捞进来的更早创建的订单要跳过）")
+        void shouldIgnoreOrdersOutsideWindow() {
+            DisposalOrder old = new DisposalOrder();
+            old.setCreateTime(LocalDateTime.now().minusMonths(30)); // 超出 12 个月窗口
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(old));
+
+            List<OrderTrendVO> trend = statisticsService.getOrderTrend(12);
+
+            assertThat(trend).allSatisfy(row -> assertThat(row.getCreatedOrders()).isZero());
+        }
+
+        @Test
+        @DisplayName("months 会被夹到 1~24：传 0 按 1 个月、传 1000 按 24 个月")
+        void shouldClampMonths() {
+            when(orderMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+            assertThat(statisticsService.getOrderTrend(0)).hasSize(1);
+            assertThat(statisticsService.getOrderTrend(-5)).hasSize(1);
+            assertThat(statisticsService.getOrderTrend(1000))
+                    .hasSize(StatisticsService.MAX_TREND_MONTHS);
         }
     }
 }

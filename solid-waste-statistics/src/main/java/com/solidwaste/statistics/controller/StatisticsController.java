@@ -1,12 +1,15 @@
 package com.solidwaste.statistics.controller;
 
 import com.solidwaste.common.Result;
+import com.solidwaste.statistics.dto.CityStatsVO;
+import com.solidwaste.statistics.dto.OrderTrendVO;
 import com.solidwaste.statistics.dto.OverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
 import com.solidwaste.statistics.service.StatisticsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -136,5 +139,44 @@ public class StatisticsController {
     @GetMapping("/public/statistics/ranking")
     public Result<List<Map<String, Object>>> ranking() {
         return Result.ok(statisticsService.getEnterpriseRanking());
+    }
+
+    /**
+     * 获取各城市的固废发布量
+     * <p>
+     * 供管理端「数据大屏」的城市柱状图使用。固废表没有城市字段，
+     * 归属方式与口径见 {@link com.solidwaste.statistics.dto.CityStatsVO} 的类注释。
+     * <p>
+     * <b>注意</b>：只返回有固废的城市（不补齐空城市），按数量降序、数量相同按城市名排序；
+     * 各城市之和恒等于概览接口的「固废发布总量」。
+     *
+     * @return 城市统计列表，统一响应体 {@code Result}；无固废时 {@code data} 为空列表（不是 null）
+     */
+    @GetMapping("/public/statistics/city")
+    public Result<List<CityStatsVO>> cityStats() {
+        return Result.ok(statisticsService.getCityStats());
+    }
+
+    /**
+     * 获取最近若干个自然月的订单趋势
+     * <p>
+     * 供管理端「数据大屏」的折线图使用。返回<b>连续自然月</b>（含当月），
+     * 无数据的月份补 0，前端不需要自己补齐横轴。
+     * <p>
+     * <b>注意</b>：两个指标都按「事件发生月」归属 ——
+     * {@code createdOrders} 按 {@code create_time}（含已取消订单）、
+     * {@code completedOrders} 按 {@code complete_time}；
+     * 因此某月「完成 &gt; 发布」是正常现象（上月创建、本月完成）。
+     * <p>
+     * <b>注意</b>：{@code months} 会被服务层夹到 1~24，传入超大值不会把整表拉进内存；
+     * 传 0 或负数按 1 个月处理。
+     *
+     * @param months 回溯的月份数（含当月），默认 12
+     * @return 按月升序的趋势列表，统一响应体 {@code Result}
+     */
+    @GetMapping("/public/statistics/order-trend")
+    public Result<List<OrderTrendVO>> orderTrend(
+            @RequestParam(value = "months", defaultValue = "12") int months) {
+        return Result.ok(statisticsService.getOrderTrend(months));
     }
 }

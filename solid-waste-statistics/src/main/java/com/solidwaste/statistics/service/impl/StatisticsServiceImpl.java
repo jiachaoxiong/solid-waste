@@ -8,6 +8,8 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.statistics.dto.CityStatsVO;
+import com.solidwaste.statistics.dto.OrderTrendVO;
 import com.solidwaste.statistics.dto.OverviewVO;
 import com.solidwaste.statistics.dto.ProducerOverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
@@ -20,6 +22,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -157,7 +161,6 @@ public class StatisticsServiceImpl implements StatisticsService {
         // 注意：CURDATE() 取的是数据库服务器时间，与应用时区不一致时月初/月末会有偏差
         monthWrapper.apply("DATE_FORMAT(create_time,'%Y%m') = DATE_FORMAT(CURDATE(),'%Y%m')");
         vo.setNewWasteThisMonth(wasteInfoMapper.selectCount(monthWrapper));
-
         // 本月完成订单：按完成时间的月份筛选
         LambdaQueryWrapper<DisposalOrder> orderMonthWrapper = new LambdaQueryWrapper<>();
         orderMonthWrapper.eq(DisposalOrder::getStatus, 5);
@@ -165,6 +168,17 @@ public class StatisticsServiceImpl implements StatisticsService {
         // 因此这里不用额外加 complete_time IS NOT NULL
         orderMonthWrapper.apply("DATE_FORMAT(complete_time,'%Y%m') = DATE_FORMAT(CURDATE(),'%Y%m')");
         vo.setCompletedOrdersThisMonth(orderMapper.selectCount(orderMonthWrapper));
+
+        // 订单完成率：已完成订单数 ÷ 订单全表计数 × 100
+        // 分母含已取消订单，与 recyclingRate 的"全量做分母"风格保持一致；
+        // 分子直接复用上面已经查出来的 completedOrders 列表长度，不再多查一次库。
+        Long totalOrders = orderMapper.selectCount(null);
+        if (totalOrders != null && totalOrders > 0) {
+            vo.setCompletionRate(completedOrders.size() * 100.0 / totalOrders);
+        } else {
+            // 平台刚上线、一单都没有时给 0.0：0/0 在浮点下是 NaN，会污染 JSON
+            vo.setCompletionRate(0.0);
+        }
 
         // 所有字段均已赋值（含除零兜底），无异常分支，直接返回
         return vo;
@@ -547,4 +561,124 @@ public class StatisticsServiceImpl implements StatisticsService {
 
         return vo;
     }
+
+    /**
+     * 获取各城市的固废发布量（管理端数据大屏的城市柱状图）
+     * <p>
+     * <b>实现方式</b>：先把固废表与产生企业表<b>各整体读一次</b>，
+     * 在内存里建立「企业ID → 城市」映射后分组计数 —— 与本类其余方法一样是"取数 + 内存聚合"，
+     * 刻意没有下推成 SQL 的 {@code GROUP BY}。之所以先建映射而不是逐条查企业：
+     * 逐条查会退化成 N+1（13 条固废就是 13 次查询）。
+     * <p>
+     * <b>口径</b>：固废全表（含已下架），保证各城市之和等于概览里的「固废发布总量」；
+     * 归属不上的归入 {@link #UNKNOWN_CITY}，不丢弃。
+     * <p>
+     * <b>注意</b>：排序做了两级（数量降序 → 城市名升序），
+     * 目的是让同一份数据每次返回的顺序<b>完全一致</b>；少了第二级，
+     * 数量并列的城市每次顺序可能不同，前端图表会莫名跳动。
+     *
+     * @return 城市统计列表；无固废时返回空列表（不是 null）
+     */
+    @Override
+    public List<CityStatsVO> getCityStats() {
+        // 固废全表：口径与 totalWastePublished 一致，含已下架
+        List<WasteInfo> allWaste = wasteInfoMapper.selectList(null);
+
+        // 企业ID → 城市名；城市为空的企业用「未知」占位
+        Map<Long, String> cityOfProducer = producerMapper.selectList(null).stream()
+                .filter(p -> p.getId() != null)
+                .collect(Collectors.toMap(
+                        ProducerEnterprise::getId,
+                        p -> (p.getCity() == null || p.getCity().isBlank()) ? UNKNOWN_CITY : p.getCity(),
+                        // 理论上 id 唯一，重复时保留先出现的一条，避免整个接口因脏数据抛 IllegalStateException
+                        (first, second) -> first));
+
+        Map<String, Long> counts = new HashMap<>();
+        for (WasteInfo waste : allWaste) {
+            // producer_id 可能为 null（表结构上可空）：getOrDefault 对 null key 同样安全，归入「未知」
+            String city = cityOfProducer.getOrDefault(waste.getProducerId(), UNKNOWN_CITY);
+            counts.merge(city, 1L, Long::sum);
+        }
+
+        return counts.entrySet().stream()
+                .map(entry -> {
+                    CityStatsVO vo = new CityStatsVO();
+                    vo.setCityName(entry.getKey());
+                    vo.setWasteCount(entry.getValue());
+                    return vo;
+                })
+                .sorted(Comparator.comparing(CityStatsVO::getWasteCount).reversed()
+                        .thenComparing(CityStatsVO::getCityName))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 获取最近若干个自然月的订单趋势（管理端数据大屏的折线图）
+     * <p>
+     * <b>实现方式</b>：只查<b>时间窗口内</b>的订单，而不是像本类其余方法那样整表加载 ——
+     * 趋势图用不到窗口外的历史数据，这里顺手把范围收窄，也顺便示范了"下推过滤条件"的做法。
+     * <p>
+     * <b>注意（SQL 条件的括号问题）</b>：窗口条件是一个 {@code OR}
+     * （订单可能"窗口内创建"或"窗口内完成"）。这里用 {@code wrapper.and(w -> ...)} 把它
+     * <b>整体包成一组</b>，否则 MyBatis-Plus 追加的逻辑删除条件会与 OR 混在一起，
+     * 变成 {@code create_time >= ? OR complete_time >= ? AND deleted = 0} —— 优先级导致
+     * 已删除的订单被算进来。这是本工程用 OR 条件时最容易踩的坑。
+     * <p>
+     * <b>注意</b>：跨月归属按「事件发生月」：{@code create_time} 归创建月、
+     * {@code complete_time} 归完成月，因此某月"完成 &gt; 发布"是正常现象。
+     * <p>
+     * <b>注意</b>：月份用 {@code YearMonth.from(...)} 按<b>应用 JVM 时区</b>换算，
+     * 与概览接口里用 MySQL {@code CURDATE()} 的"本月"不同源，跨月边界可能差一天。
+     *
+     * @param months 回溯的月份数（含当月），会被夹到 1~{@link StatisticsService#MAX_TREND_MONTHS}
+     * @return 按月升序的趋势列表，长度恒为夹取后的 months；无订单时为全 0 序列（不是空列表）
+     */
+    @Override
+    public List<OrderTrendVO> getOrderTrend(int months) {
+        // 上限保护：外部传 10000 也不会把整张订单表拉进内存
+        int window = Math.max(1, Math.min(months, StatisticsService.MAX_TREND_MONTHS));
+        YearMonth endMonth = YearMonth.now();
+        YearMonth startMonth = endMonth.minusMonths(window - 1L);
+
+        LocalDateTime windowStart = startMonth.atDay(1).atStartOfDay();
+        List<DisposalOrder> orders = orderMapper.selectList(
+                new LambdaQueryWrapper<DisposalOrder>()
+                        .and(w -> w.ge(DisposalOrder::getCreateTime, windowStart)
+                                .or().ge(DisposalOrder::getCompleteTime, windowStart)));
+
+        // 先按月份顺序铺满整个窗口（桶），保证没数据的月份也会以 0 出现
+        Map<String, long[]> buckets = new LinkedHashMap<>();
+        for (int i = 0; i < window; i++) {
+            buckets.put(startMonth.plusMonths(i).toString(), new long[2]); // [0]=创建数 [1]=完成数
+        }
+
+        for (DisposalOrder order : orders) {
+            if (order.getCreateTime() != null) {
+                long[] bucket = buckets.get(YearMonth.from(order.getCreateTime()).toString());
+                // 窗口外的月份直接跳过（OR 条件可能把"窗口内完成但更早创建"的订单捞进来）
+                if (bucket != null) {
+                    bucket[0]++;
+                }
+            }
+            if (order.getCompleteTime() != null) {
+                long[] bucket = buckets.get(YearMonth.from(order.getCompleteTime()).toString());
+                if (bucket != null) {
+                    bucket[1]++;
+                }
+            }
+        }
+
+        List<OrderTrendVO> trend = new ArrayList<>(buckets.size());
+        buckets.forEach((month, counts) -> {
+            OrderTrendVO vo = new OrderTrendVO();
+            vo.setMonth(month);
+            vo.setCreatedOrders(counts[0]);
+            vo.setCompletedOrders(counts[1]);
+            trend.add(vo);
+        });
+        return trend;
+    }
+
+    /** 固废无法归属到任何城市时的占位名 —— 用「未知」而不是丢弃，保证各城市之和等于总数 */
+    private static final String UNKNOWN_CITY = "未知";
 }
