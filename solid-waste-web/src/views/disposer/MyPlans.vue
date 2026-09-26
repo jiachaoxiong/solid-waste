@@ -57,15 +57,29 @@
 
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="方案详情" width="600px">
+      <!--
+        ⚠️ 这里的字段名有两层坑，历史上都踩过：
+        ① 「备注」原来读的是 `remark` —— 后端**有这个字段**，所以契约测试（读的字段 ⊆ 后端有的字段）
+           查不出来；但它是**订单评价备注**，由产生企业完成订单时写入并被整列覆盖。
+           方案备注在独立的 `planRemark`（库列 plan_remark）。读错字段的后果不是空白而已：
+           订单完成评价后，这里会把**对方的评价内容**当成「方案备注」显示出来。
+        ② 「预计周期」「再生产品描述」原本两个页面都没展示 —— 处置企业必填/填写了，
+           产生企业却看不到。下方 writeFieldsAreVisible 用例会盯着这类"只写不读"的字段。
+      -->
       <el-descriptions v-if="currentPlan" :column="2" border>
         <el-descriptions-item label="固废名称">{{ currentPlan.wasteName }}</el-descriptions-item>
         <el-descriptions-item label="产生企业">{{ currentPlan.producerName }}</el-descriptions-item>
         <el-descriptions-item label="处置方式">{{ currentPlan.disposalMethod }}</el-descriptions-item>
         <el-descriptions-item label="处置量(吨)">{{ currentPlan.agreedQuantity }}</el-descriptions-item>
         <el-descriptions-item label="报价(元/吨)">{{ currentPlan.quotedPrice }}</el-descriptions-item>
+        <el-descriptions-item label="预计周期(天)">{{ currentPlan.estimatedDays ?? '--' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentPlan.status) }}</el-descriptions-item>
-        <el-descriptions-item label="方案内容" :span="2">{{ currentPlan.planContent }}</el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">{{ currentPlan.remark || '--' }}</el-descriptions-item>
+        <el-descriptions-item label="提交时间">{{ currentPlan.createTime }}</el-descriptions-item>
+        <el-descriptions-item label="方案内容" :span="2">{{ currentPlan.planContent || '--' }}</el-descriptions-item>
+        <el-descriptions-item label="再生产品描述" :span="2">{{ currentPlan.targetProduct || '--' }}</el-descriptions-item>
+        <el-descriptions-item label="方案备注" :span="2">{{ currentPlan.planRemark || '--' }}</el-descriptions-item>
+        <!-- 评价是产生企业在订单完成后写的，没评价过就不占一行 -->
+        <el-descriptions-item v-if="currentPlan.remark" label="产生企业评价" :span="2">{{ currentPlan.remark }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </div>

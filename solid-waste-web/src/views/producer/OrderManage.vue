@@ -72,17 +72,28 @@
       </template>
     </el-dialog>
 
-    <!-- 详情弹窗 -->
+    <!--
+      ⚠️ 「备注」原来读的是 `remark` —— 那是**产生企业自己写的评价备注**
+      （由本页的"确认完成并评价"写入），不是处置企业提交方案时填的备注。
+      方案备注在独立的 `planRemark`（库列 plan_remark），两者必须分开展示。
+      同时补上原本看不到的「预计周期」「再生产品描述」—— 这两项是处置企业
+      在方案里填的，却一直没有渲染出来。
+    -->
     <el-dialog v-model="detailVisible" title="订单详情" width="600px">
       <el-descriptions v-if="currentOrder" :column="2" border>
         <el-descriptions-item label="固废名称">{{ currentOrder.wasteName }}</el-descriptions-item>
         <el-descriptions-item label="处置企业">{{ currentOrder.disposerName }}</el-descriptions-item>
+        <el-descriptions-item label="处置方式">{{ currentOrder.disposalMethod }}</el-descriptions-item>
         <el-descriptions-item label="处置量(吨)">{{ currentOrder.agreedQuantity }}</el-descriptions-item>
-        <el-descriptions-item label="报价(元)">{{ currentOrder.quotedPrice }}</el-descriptions-item>
+        <el-descriptions-item label="报价(元/吨)">{{ currentOrder.quotedPrice }}</el-descriptions-item>
+        <el-descriptions-item label="预计周期(天)">{{ currentOrder.estimatedDays ?? '--' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ statusText(currentOrder.status) }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ currentOrder.createTime }}</el-descriptions-item>
         <el-descriptions-item label="处置方案" :span="2">{{ currentOrder.planContent || '--' }}</el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">{{ currentOrder.remark || '--' }}</el-descriptions-item>
+        <el-descriptions-item label="再生产品描述" :span="2">{{ currentOrder.targetProduct || '--' }}</el-descriptions-item>
+        <el-descriptions-item label="方案备注" :span="2">{{ currentOrder.planRemark || '--' }}</el-descriptions-item>
+        <!-- 自己写的评价，没评价过就不占一行 -->
+        <el-descriptions-item v-if="currentOrder.remark" label="我的评价" :span="2">{{ currentOrder.remark }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </div>

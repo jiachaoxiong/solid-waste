@@ -4,11 +4,18 @@
  * 背景（与 `formDtoContract.test.js` 是同一类缺陷的"另一半"）：
  * 那个文件管的是"前端发出去的 payload 字段名对不对"，本文件管"前端读回来的字段名对不对"。
  * 后者同样**不报任何错** —— 读一个后端不存在的键，只会在页面上渲染成空白，
- * 既没有异常也没有日志。已实际发生 4 次：
+ * 既没有异常也没有日志。已实际发生 5 次：
  *   - 再生产品列表读 `name/category/price/unit`，实体是 `productName/productDesc/sourceWaste` → 4 列全空
  *   - 处置方案列表与详情读 `capacity/price`，VO 提供的是 `agreedQuantity/quotedPrice` → 2 处全空
  *   - 分类管理读 `row.level`，而实体与库都没有该列 → 层级列恒显示"三级"
  *   - 我的固废读 `categoryName`，而后端返回的是实体、不含分类名
+ *   - 订单管理/我的订单读 `quantity/price`，VO 提供的是 `agreedQuantity/quotedPrice` → 2 页 4 列全空
+ *
+ * **本文件查不出的第六次、也是目前唯一一次"名字合法但语义错位"**：处置方案详情的「备注」
+ * 读的是 `remark`，而后端**确实有** `remark` 字段 —— 所以 ⊆ 检查必然通过；
+ * 但那是「订单评价备注」（产生企业完成订单时写入并整列覆盖），方案备注是 `planRemark`。
+ * 后果比空白更糟：订单被评价后，这里会把对方的评价内容当成「方案备注」显示出来。
+ * 这类缺陷只能反过来从**写入侧**兜住，见文件末尾的 `writeFieldsAreVisible`。
  *
  * 做法：**从 Java 源码解析出真实字段名**（含父类），再扫描 .vue 里对这些对象的字段访问，
  * 断言"页面读的字段"⊆"后端有的字段"。页面用到的类由下面的 CASES 显式声明 ——
@@ -242,6 +249,51 @@ function readFields(vue, prefixes) {
   return [...names].filter((n) => !NOT_A_FIELD.includes(n))
 }
 
+const DISPOSAL_SERVICE =
+  'solid-waste-disposal/src/main/java/com/solidwaste/disposal/service/impl/DisposalServiceImpl.java'
+
+/**
+ * 从 `submitPlan` 方法体里解析出所有 `order.setXxx(...)` 的字段名
+ *
+ * 只截取该方法（而不是整个文件）：同一个文件里 `completeOrder` 也有 `order.setRemark(...)`，
+ * 全文件扫描会把评价备注也算成方案写入字段。方法体从声明处截到下一个 4 空格缩进的 `}`。
+ */
+function submitPlanWrittenFields() {
+  const code = readFileSync(join(REPO_ROOT, DISPOSAL_SERVICE), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+
+  const start = code.indexOf('public DisposalOrderVO submitPlan(')
+  if (start < 0) return []
+
+  const end = code.indexOf('\n    }', start)
+  const body = code.slice(start, end < 0 ? undefined : end)
+
+  return [...body.matchAll(/order\.set(\w+)\(/g)]
+    .map((m) => m[1].charAt(0).toLowerCase() + m[1].slice(1))
+}
+
+/**
+ * `submitPlan` 写入、但**确实不需要**在详情页展示的字段（每项须写明原因）
+ * <p>
+ * 这与 allowExtra 一样不是"随便加"的白名单：新增一项等于承认又有字段只写不读。
+ */
+const NOT_DISPLAYED = {
+  orderNo: '订单编号：列表与详情页都没有展示（订单以固废名称标识）',
+  wasteId: '内部外键：页面展示的是查出来的固废名称 wasteName',
+  producerId: '内部外键：页面展示的是产生企业名称 producerName',
+  disposerId: '内部外键：页面展示的是处置企业名称 disposerName'
+}
+
+/**
+ * 方案详情页 —— 处置端（自己提交的方案）与产生端（对方提交的方案）
+ * 两边应当看到同一套方案信息，因此对同一份写入字段做同样的断言。
+ */
+const PLAN_DETAIL_PAGES = [
+  { vue: 'views/disposer/MyPlans.vue', prefixes: ['currentPlan'] },
+  { vue: 'views/producer/OrderManage.vue', prefixes: ['row', 'currentOrder'] }
+]
+
 describe('列表/详情页字段 ↔ 后端返回字段 的契约', () => {
   it.each(CASES)('$name：读的字段后端都有', ({ vue, java, prefixes, allowExtra }) => {
     const allowed = new Set(java.flatMap(javaFields))
@@ -293,5 +345,44 @@ describe('列表/详情页字段 ↔ 后端返回字段 的契约', () => {
       missing,
       `这些页面有数据表格却没登记契约（请加入 CASES，或在 EXEMPT 里写明为什么无法比对）：${missing.join(', ')}`
     ).toEqual([])
+  })
+})
+
+/**
+ * 「处置方案」写入的字段 ↔ 两个方案详情页**展示**的字段 —— 从写入侧兜底的契约
+ *
+ * 为什么需要单独一条：上面 describe 的规则是「页面读的字段 ⊆ 后端有的字段」，
+ * 它天然查不出"字段存在、但选错了"这类语义错位（MyPlans 的「备注」读 `remark` 就能通过）。
+ * 也查不出"压根没读"（预计周期、再生产品描述此前两个详情页都没有）。
+ *
+ * 规则：`DisposalServiceImpl#submitPlan` 里 `order.setXxx(...)` 写进去的每个字段，
+ * 都是处置企业填的、产生企业需要看到的，因此必须在方案详情页出现。
+ * 确实不该展示的（内部外键等）在 NOT_DISPLAYED 里逐条写明原因。
+ */
+describe('writeFieldsAreVisible —— 处置方案写入的字段必须在详情页可见', () => {
+  it('解析器健全性：确实从 submitPlan 里解析到了写字段', () => {
+    const written = submitPlanWrittenFields()
+    expect(written).toContain('planRemark')
+    expect(written).toContain('estimatedDays')
+    expect(written).toContain('agreedQuantity')
+  })
+
+  it.each(PLAN_DETAIL_PAGES)('$vue 展示了 submitPlan 写入的全部字段', ({ vue, prefixes }) => {
+    const shown = new Set(readFields(vue, prefixes))
+    const missing = submitPlanWrittenFields()
+      .filter((f) => !(f in NOT_DISPLAYED))
+      .filter((f) => !shown.has(f))
+
+    expect(
+      missing,
+      `${vue} 没有展示这些由 submitPlan 写入的字段（处置企业填了，这里看不到）：${missing.join(', ')}`
+    ).toEqual([])
+  })
+
+  it('NOT_DISPLAYED 的每一项都写明了不展示的原因', () => {
+    for (const [key, why] of Object.entries(NOT_DISPLAYED)) {
+      expect(typeof why, `${key} 的原因必须是字符串`).toBe('string')
+      expect(why.length, `${key} 必须写明不展示的原因`).toBeGreaterThan(4)
+    }
   })
 })
