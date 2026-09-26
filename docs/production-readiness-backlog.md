@@ -67,8 +67,8 @@
   1. `BaseEntity` 新增 `createdBy` / `updatedBy`（`@TableField(fill = ...)`），由新增的
      `AuditMetaObjectHandler` 从当前 JWT 身份自动填充，业务代码无感知；因**所有实体都继承
      BaseEntity**，10 张表一次性受益；
-  2. 表结构变更脚本 `docs/sql/2026-09-22-add-audit-columns.sql`（10 张表各加两列，
-     执行前已 mysqldump 备份）；
+  2. 表结构变更：10 张表各加两列（执行前已 mysqldump 备份）。当时的独立 SQL 脚本已随
+     Flyway 版本化一并清理，等价内容固化在 `V2__add_audit_columns.sql` 中；
   3. 取不到身份时**保持 NULL** —— 注册、定时任务等没有"操作人"概念，不应硬编码成 0/1 污染数据。
 - **顺带修复的既有缺陷**：`BaseEntity` 早已声明时间字段的 `@TableField(fill = ...)`，
   但项目**从来没有 MetaObjectHandler 实现**，这两个注解形同虚设、字段从未被填充，
