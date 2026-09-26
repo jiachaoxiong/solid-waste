@@ -39,6 +39,9 @@ import lombok.EqualsAndHashCode;
 @TableName("t_knowledge_document")
 public class KnowledgeDocument extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /**
      * 关联知识库ID（外键，关联 t_knowledge_base 表）
      * <p>

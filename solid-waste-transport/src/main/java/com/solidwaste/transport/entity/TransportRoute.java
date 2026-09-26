@@ -38,6 +38,9 @@ import java.math.BigDecimal;
 @TableName("t_transport_route")
 public class TransportRoute extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /** 起点地址 */
     private String originAddr;
 

@@ -49,6 +49,9 @@ import java.math.BigDecimal;
 @TableName("t_producer_enterprise")
 public class ProducerEnterprise extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /** 关联用户ID（外键，关联用户表） */
     /**
      * 关联用户ID（外键，关联用户表） —— 补充说明：

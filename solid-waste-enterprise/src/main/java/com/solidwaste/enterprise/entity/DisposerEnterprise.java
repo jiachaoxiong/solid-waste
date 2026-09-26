@@ -32,8 +32,13 @@ import java.math.BigDecimal;
  * <b>与产生企业实体的差异</b>：本表用 {@link #disposalTypes} / {@link #disposalCapacity} 描述处置能力，
  * <b>没有</b> industryType 列；管理端 UNION ALL 合并时必须用 NULL 占位补齐列数，否则两侧列不对齐会报错。
  * <p>
- * <b>缓存注意</b>：本实体会被 {@code DisposerEnterpriseServiceImpl} 放进 Redis（键 enterprise::disposer:...）。
- * 新增/删除字段前请确认线上缓存可容忍反序列化差异（BaseEntity 的 serialVersionUID 固定为 1L）。
+ * <b>缓存注意</b>：本实体会被 {@code DisposerEnterpriseServiceImpl} 放进 Redis（键 enterprise::disposer:...），
+ * 而 Spring 的 RedisCache 默认用 <b>JDK 序列化</b>存对象 —— 因此<b>本类必须显式声明 {@code serialVersionUID}</b>
+ * （见下方字段）。<b>不要</b>以为"父类 BaseEntity 声明了 1L 就够了"：
+ * {@code serialVersionUID} <b>不会被子类继承</b>，每个可序列化类各算各的 ——
+ * 2026-09-26 的事故正是踩了这个误解：V3 给本类加了 {@code description} 字段，
+ * 编译期算出的 UID 随之改变，Redis 里的历史缓存值全部无法反序列化，
+ * 「企业信息」页整页空白 + 500，而数据库里的数据完好无损。
  *
  * @see com.solidwaste.common.BaseEntity 公共基础实体
  */
@@ -41,6 +46,18 @@ import java.math.BigDecimal;
 @EqualsAndHashCode(callSuper = true)
 @TableName("t_disposer_enterprise")
 public class DisposerEnterprise extends BaseEntity {
+
+    /**
+     * 序列化版本号 —— <b>必须显式声明，不要删、不要改</b>
+     * <p>
+     * 本类是<b>唯一被缓存的实体</b>（{@code @Cacheable}），一旦省略此字段，
+     * JVM 会按"字段 + 方法结构"自动算一个 UID，<b>加/删一个字段它就会变</b>，
+     * 于是 Redis 里的历史值全部反序列化失败（表现为接口 500，且因缓存当时没有 TTL 而<b>永不恢复</b>）。
+     * <p>
+     * 显式固定为 1L 后，新增字段对旧缓存是<b>兼容</b>的：JDK 反序列化会把缺失字段留空，
+     * 多余字段忽略。排查现场见 {@code CacheConfig} 的类注释与账本第 34 条。
+     */
+    private static final long serialVersionUID = 1L;
 
     /** 关联用户ID（外键，关联用户表） */
     /**

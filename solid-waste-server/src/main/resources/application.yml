@@ -47,6 +47,18 @@ spring:
           min-idle: 0
       timeout: 5000ms
 
+  # ===== Spring Cache（Redis）=====
+  # ★ TTL 不是"顺手加的甜点"，而是防止脏缓存**永久驻留**的唯一保险。
+  #   2026-09-26 实测事故：`@Cacheable` 缓存的是实体对象，Redis 默认用 JDK 序列化，
+  #   而实体没显式声明 serialVersionUID —— 给实体加一个字段（V3 加 description），
+  #   编译期算出的 UID 就变了，历史缓存值全部无法反序列化；
+  #   又因为当时**没有配 TTL**（实测 PTTL = -1），这条脏数据会让「企业信息」接口
+  #   永远返回 500「服务器内部错误」，直到有人手工删掉那个 Redis 键。
+  #   现在三层防护：TTL 兜底自愈 + 实体显式 serialVersionUID + CacheErrorHandler 降级。
+  cache:
+    redis:
+      time-to-live: 30m
+
   # ===== Spring AI 配置（与部署环境无关，保留在公共配置）=====
   ai:
     # DeepSeek 作为主 LLM（OpenAI 兼容协议）

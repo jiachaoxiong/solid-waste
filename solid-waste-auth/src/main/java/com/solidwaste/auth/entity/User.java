@@ -51,6 +51,9 @@ import java.time.LocalDateTime;
 @TableName("t_user")
 public class User extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /**
      * 用户名 —— 全局唯一，用于登录
      * <p>

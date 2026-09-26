@@ -32,8 +32,17 @@ import java.time.LocalDateTime;
  *       会把所有业务字段（含可能的联系方式）写进日志，敏感场景请只打印 id。</li>
  *   <li>本类是抽象类且<b>没有无参构造以外的约束</b>，但 MyBatis-Plus 要求实体具备无参构造，
  *       因此子类不要用 {@code @AllArgsConstructor} 取代默认构造器。</li>
- *   <li>{@code serialVersionUID} 固定为 1L：一旦改变已缓存对象的字段结构，反序列化会失败，
- *       引入 Redis 缓存时请确认缓存键带有版本或能容忍反序列化异常。</li>
+ *   <li>{@code serialVersionUID} 固定为 1L：<b>但子类不会继承这个值</b> ——
+ *       {@code serialVersionUID} 是<b>每个可序列化类各自计算</b>的，父类声明了也保护不了子类。
+ *       因此<b>每个实体类都必须自己显式声明</b>（本工程已全部补齐，并由
+ *       {@code EntitySerialVersionUidTest} 强制检查）。否则 JVM 会按字段/方法结构自动算，
+ *       <b>给实体加一个字段就会让 Redis 里的历史缓存值全部反序列化失败</b> ——
+ *       2026-09-26 的「企业信息」500 正是这么发生的（当时{@code DisposerEnterprise}
+ *       没有声明，V3 加了 {@code description} 字段；而父类注释里恰好写着"固定为 1L"，
+ *       让人误以为已经被保护了）。缓存故障的兜底见 {@code CacheConfig}。</li>
+ *   <li>本类虽然实现了 {@code Serializable}，但<b>只有被缓存的实体才真正需要序列化</b>；
+ *       序列化的是整个对象图（含父类字段），因此改动父类字段同样会让旧缓存失效 ——
+ *       这也是"必须显式声明 UID"的原因：显式 UID 下新增字段是兼容的，缺失字段留空、多余字段忽略。</li>
  *   <li>逻辑删除只对 MyBatis-Plus 生成的 SQL 生效，手写 SQL 必须自行带上 {@code deleted = 0} 条件。</li>
  * </ul>
  *

@@ -43,6 +43,9 @@ import java.time.LocalDateTime;
 @TableName("t_disposal_order")
 public class DisposalOrder extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /** 订单编号（SW + 时间戳 + 随机数） */
     private String orderNo;
 

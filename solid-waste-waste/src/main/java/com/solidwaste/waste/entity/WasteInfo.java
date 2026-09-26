@@ -67,6 +67,9 @@ import java.time.LocalDateTime;
 @TableName("t_waste_info")
 public class WasteInfo extends BaseEntity {
 
+    /** 序列化版本号 —— 必须显式声明，理由见 {@link com.solidwaste.common.BaseEntity} 的注释 */
+    private static final long serialVersionUID = 1L;
+
     /** 产生企业ID */
     private Long producerId;
 

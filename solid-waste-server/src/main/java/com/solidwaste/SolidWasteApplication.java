@@ -36,7 +36,7 @@ import org.springframework.cache.annotation.EnableCaching;
  *
  * <p>
  * <b>启动与运行约定</b>：
- * <ul>
+ * <ul>all
  *   <li><b>包位置不可移动</b>：{@code scanBasePackages = "com.solidwaste"} 是本类的组件扫描根包，
  *       本类恰好位于 {@code com.solidwaste} 下。若把本类挪到其它包（例如 {@code com.solidwaste.server}），
  *       虽仍能启动，但各子模块的 {@code @Service}/{@code @Component} 可能扫不到，
