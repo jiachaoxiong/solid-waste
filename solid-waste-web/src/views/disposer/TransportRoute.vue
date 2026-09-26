@@ -4,6 +4,21 @@
 
     <div v-loading="loading">
       <!--
+        路线算不出来时**必须把原因显示出来**。原先失败分支会构造一个全是 '--' 的假对象，
+        页面看上去"正常加载了、只是没数据"，用户完全不知道发生了什么
+        （2026-09-26 实测：后端其实返回了 500，前端把它吞成了满屏 '--'）。
+      -->
+      <el-alert
+        v-if="routeError"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="无法计算运输路线"
+        :description="routeError"
+        style="margin-bottom:16px"
+      />
+
+      <!--
         ⚠️ 字段名取自后端 RouteResultVO（`GET /api/disposer/route/order/{orderId}`），它只有
         distanceKm / estimatedHours / estimatedCost / routeDetail / fromCache 五个字段。
         原先这里读的是 `distance` 与 `duration` —— 两个键后端都不返回，于是「总距离」
@@ -43,16 +58,20 @@
         </el-row>
       </el-card>
 
-      <!-- 起点终点信息 -->
-      <el-card v-if="routeData" style="margin-bottom:20px">
+      <!-- 起终点信息：路线算不出来时，订单侧的信息（固废名称/产生企业）仍应展示 -->
+      <el-card v-if="routeData || orderInfo" style="margin-bottom:20px">
         <template #header><span>起终点信息</span></template>
+        <!--
+          这里必须用 `routeData?.` —— 路线失败时 routeData 为 null，直接读它的属性会在
+          **渲染期**抛 TypeError，把这张卡的内容整块打掉（连已经取到的订单信息也一起没了）。
+        -->
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="起点">{{ routeData.startAddress || '--' }}</el-descriptions-item>
-          <el-descriptions-item label="终点">{{ routeData.endAddress || '--' }}</el-descriptions-item>
-          <el-descriptions-item label="起点经度">{{ routeData.startLng || '--' }}</el-descriptions-item>
-          <el-descriptions-item label="起点纬度">{{ routeData.startLat || '--' }}</el-descriptions-item>
-          <el-descriptions-item label="终点经度">{{ routeData.endLng || '--' }}</el-descriptions-item>
-          <el-descriptions-item label="终点纬度">{{ routeData.endLat || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="起点">{{ routeData?.startAddress || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="终点">{{ routeData?.endAddress || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="起点经度">{{ routeData?.startLng || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="起点纬度">{{ routeData?.startLat || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="终点经度">{{ routeData?.endLng || '--' }}</el-descriptions-item>
+          <el-descriptions-item label="终点纬度">{{ routeData?.endLat || '--' }}</el-descriptions-item>
           <el-descriptions-item label="固废名称">{{ orderInfo?.wasteName || '--' }}</el-descriptions-item>
           <el-descriptions-item label="产生企业">{{ orderInfo?.producerName || '--' }}</el-descriptions-item>
         </el-descriptions>
@@ -76,7 +95,7 @@
         </el-timeline>
       </el-card>
 
-      <el-empty v-if="!loading && !routeData" description="暂无路线数据" />
+      <el-empty v-if="!loading && !routeData && !routeError" description="暂无路线数据" />
     </div>
   </div>
 </template>
@@ -105,33 +124,41 @@ const loading = ref(false)
 /** 路线数据 */
 const routeData = ref(null)
 
+/**
+ * 路线计算失败的原因（后端返回的业务提示文案）
+ * <p>
+ * 非空时页面顶部显示一条 warning 提示，而不是渲染一堆 `--`。
+ */
+const routeError = ref('')
+
 /** 关联订单信息 */
 const orderInfo = ref(null)
 
 onMounted(async () => {
   loading.value = true
-  try {
-    const [routeRes, orderRes] = await Promise.all([
-      calculateRouteByOrder(route.params.orderId),
-      getOrderDetail(route.params.orderId)
-    ])
-    routeData.value = routeRes.data
-    orderInfo.value = orderRes.data
-  } catch (e) {
-    // 如果路线API失败，构造默认展示数据
-    // ⚠️ 键名必须与 RouteResultVO 一致，否则失败时连这个兜底对象也渲染成空白
-    routeData.value = {
-      distanceKm: '--',
-      estimatedHours: '--',
-      estimatedCost: '--',
-      carbonEmission: '--',
-      startAddress: '--',
-      endAddress: '--',
-      nodes: []
-    }
-  } finally {
-    loading.value = false
+  // ⚠️ 两个请求**各自独立处理**，不能用 Promise.all：
+  // 只要路线接口失败，Promise.all 就会整体 reject，连已经成功的订单详情也一起丢掉 ——
+  // 表现是「固废名称」「产生企业」也变成 `--`，看起来像订单数据也没了，实际只是被牵连。
+  const [routeRes, orderRes] = await Promise.allSettled([
+    calculateRouteByOrder(route.params.orderId),
+    getOrderDetail(route.params.orderId)
+  ])
+
+  if (orderRes.status === 'fulfilled') {
+    orderInfo.value = orderRes.value.data
   }
+
+  if (routeRes.status === 'fulfilled') {
+    routeData.value = routeRes.value.data
+  } else {
+    // 后端业务异常返回的是 HTTP 200 + code!=200，拦截器 reject 出的是 new Error(res.message)
+    // （没有 response 对象），HTTP 层错误才带 error.response.data.message —— 两种都取。
+    routeError.value = routeRes.reason?.response?.data?.message
+      || routeRes.reason?.message
+      || '路线计算失败，请稍后重试'
+  }
+
+  loading.value = false
 })
 </script>
 

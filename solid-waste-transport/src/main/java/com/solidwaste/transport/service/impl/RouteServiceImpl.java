@@ -1,6 +1,7 @@
 package com.solidwaste.transport.service.impl;
 
 import cn.hutool.json.JSONUtil;
+import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.util.GeoUtil;
 import com.solidwaste.disposal.entity.DisposalOrder;
 import com.solidwaste.disposal.mapper.DisposalOrderMapper;
@@ -48,8 +49,10 @@ import java.util.concurrent.TimeUnit;
  *       （116.40 与 116.4000）会生成两条缓存键，导致缓存形同未命中、重复落库。</li>
  *   <li>只有缓存未命中的那一次请求会写 {@code t_transport_route}，
  *       该表记录的是「计算流水」，行数小于接口调用次数属正常现象。</li>
- *   <li>{@link #calculateRouteByOrder(Long)} 内部自行拼装查询参数，绕过了 Bean Validation，
- *       订单关联的固废或处置企业缺坐标时会抛空指针。</li>
+ *   <li>{@link #calculateRouteByOrder(Long)} 内部自行拼装查询参数，绕过了 Bean Validation；
+ *       因此该方法自己校验「订单 / 固废 / 处置企业是否都存在」与「经纬度是否齐全」，
+ *       缺任一条件时抛 {@link BusinessException} 并说明缺的是什么（原先是一路带到公式里抛空指针，
+ *       被兜底处理器包装成 500「服务器内部错误」，用户看不出该去补什么）。</li>
  * </ol>
  */
 @Slf4j
@@ -178,46 +181,60 @@ public class RouteServiceImpl implements RouteService {
      * <b>注意</b>：
      * <ul>
      *   <li>本方法是内部直接 {@code new RouteQueryDTO()}，<b>不会</b>触发 Bean Validation；
-     *       固废或处置企业缺少经纬度时，对应字段保持 null，最终在公式计算处抛空指针。</li>
+     *       因此订单/固废/企业是否存在、经纬度是否齐全，都由本方法自己显式校验，
+     *       缺条件时抛 {@link BusinessException}(400) 并给出可行动的原因。</li>
      *   <li>回填使用 {@code updateById} 整体更新订单，会一并刷新订单的 {@code updateTime}
      *       与 {@code updatedBy} 审计字段，属于预期行为。</li>
-     *   <li>订单不存在时抛的是 {@link RuntimeException}，会被全局异常处理器统一转成 500，
-     *       调用方无法据此区分「订单不存在」与「系统故障」。</li>
+     *   <li>订单不存在时抛 {@link BusinessException}(404) —— 调用方能据此区分
+     *       「订单不存在」与「系统故障」，不会再被兜底处理器统一转成 500。</li>
      * </ul>
      *
      * @param orderId 处置订单ID
      * @return 路线计算结果
-     * @throws RuntimeException 如果订单不存在
-     * @throws NullPointerException 订单关联的固废或处置企业未维护经纬度坐标
+     * @throws BusinessException 订单不存在(404)，或固废/处置企业不存在、缺少经纬度坐标(400)
      */
     @Override
     public RouteResultVO calculateRouteByOrder(Long orderId) {
         // 订单是起终点坐标的唯一来源，不存在则无法继续
         DisposalOrder order = orderMapper.selectById(orderId);
         if (order == null) {
-            throw new RuntimeException("订单不存在");
+            throw new BusinessException(404, "订单不存在");
         }
 
-        // 获取固废存放位置
-        // 该坐标即路线起点，用于计算运输距离
+        // ★ 下面四处校验是从「抛空指针 → 500 服务器内部错误」改过来的。
+        //   原先坐标缺失时 query 的经纬度保持 null，一路带到 Haversine 公式里才 NPE，
+        //   被兜底处理器统一包装成 500「服务器内部错误，请联系管理员」——
+        //   用户看到的是一句无法行动的提示，排查方向也被完全带偏。
+        //   2026-09-26 实测：处置企业「北京处理集团」与其固废「钢渣」都没有经纬度，
+        //   而前端全项目<b>没有任何录入经纬度的输入框</b> —— 这是必然踩到的路径，不是边界情况。
+        //   现在改为明确告知缺什么，HTTP 仍是 200、业务码 400（业务异常的既定返回方式）。
         WasteInfo waste = wasteInfoMapper.selectById(order.getWasteId());
-        // 获取处置企业位置
-        // 该坐标即路线终点
+        if (waste == null) {
+            throw new BusinessException(400,
+                    "该订单关联的固废信息不存在（wasteId=" + order.getWasteId() + "），无法计算运输路线");
+        }
+        if (waste.getLongitude() == null || waste.getLatitude() == null) {
+            throw new BusinessException(400, "固废的存放位置缺少经纬度坐标，无法计算运输路线");
+        }
+
         DisposerEnterprise disposer = disposerMapper.selectById(order.getDisposerId());
+        if (disposer == null) {
+            throw new BusinessException(400,
+                    "该订单关联的处置企业不存在（disposerId=" + order.getDisposerId() + "），无法计算运输路线");
+        }
+        if (disposer.getLongitude() == null || disposer.getLatitude() == null) {
+            throw new BusinessException(400, "处置企业的地址缺少经纬度坐标，无法计算运输路线");
+        }
 
         RouteQueryDTO query = new RouteQueryDTO();
-        // 起点：固废的存放坐标；坐标任一为空则保持 null（后续会触发空指针）
-        if (waste != null && waste.getLongitude() != null && waste.getLatitude() != null) {
-            query.setOriginLng(waste.getLongitude());
-            query.setOriginLat(waste.getLatitude());
-            query.setOriginAddr(waste.getStorageAddress());
-        }
-        // 终点：处置企业的地址坐标；同样要求经纬度齐全
-        if (disposer != null && disposer.getLongitude() != null && disposer.getLatitude() != null) {
-            query.setDestLng(disposer.getLongitude());
-            query.setDestLat(disposer.getLatitude());
-            query.setDestAddr(disposer.getAddress());
-        }
+        // 起点：固废的存放坐标（上面已保证非空）
+        query.setOriginLng(waste.getLongitude());
+        query.setOriginLat(waste.getLatitude());
+        query.setOriginAddr(waste.getStorageAddress());
+        // 终点：处置企业的地址坐标（上面已保证非空）
+        query.setDestLng(disposer.getLongitude());
+        query.setDestLat(disposer.getLatitude());
+        query.setDestAddr(disposer.getAddress());
 
         // 复用统一的路线计算方法：这里同样会走 Redis 缓存优先的逻辑
         RouteResultVO result = calculateRoute(query);

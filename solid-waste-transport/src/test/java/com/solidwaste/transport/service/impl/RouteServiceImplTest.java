@@ -1,5 +1,6 @@
 package com.solidwaste.transport.service.impl;
 
+import com.solidwaste.common.BusinessException;
 import com.solidwaste.disposal.entity.DisposalOrder;
 import com.solidwaste.disposal.mapper.DisposalOrderMapper;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
@@ -230,6 +231,106 @@ class RouteServiceImplTest {
                     .hasMessage("订单不存在");
 
             verify(redisTemplate, never()).opsForValue();
+        }
+
+        // ==================== 坐标缺失时的显式校验 ====================
+        // 背景：原先坐标缺失时不报错，而是带着 null 一路走到 Haversine 公式里抛空指针，
+        // 被兜底处理器包装成 500「服务器内部错误，请联系管理员」。
+        // 2026-09-26 实测：处置企业与其固废都没有经纬度，且前端**没有任何录入经纬度的输入框**，
+        // 于是「运输路线」页对用户自建的数据必然报 500 —— 这是主路径，不是边界情况。
+        // 下面四个用例锁定"必须给出可行动的原因，并且不写库、不写缓存"。
+
+        @Test
+        @DisplayName("固废信息不存在时应明确报错，而不是抛空指针")
+        void shouldRejectWhenWasteMissing() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(26L);   // 种子数据里就存在这种"订单引用了不存在的固废"
+            order.setDisposerId(50L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+            when(wasteInfoMapper.selectById(26L)).thenReturn(null);
+
+            assertThatThrownBy(() -> routeService.calculateRouteByOrder(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("固废信息不存在");
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+            verify(routeMapper, never()).insert(any(TransportRoute.class));
+        }
+
+        @Test
+        @DisplayName("固废缺少经纬度时应明确报错（实测踩到的就是这条）")
+        void shouldRejectWhenWasteHasNoCoordinates() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(22L);
+            order.setDisposerId(19L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+
+            WasteInfo waste = new WasteInfo();
+            waste.setId(22L);
+            waste.setWasteName("钢渣");
+            waste.setStorageAddress("北京市海淀区");
+            // longitude / latitude 保持 null
+            when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
+
+            assertThatThrownBy(() -> routeService.calculateRouteByOrder(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("固废的存放位置缺少经纬度坐标");
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+            verify(routeMapper, never()).insert(any(TransportRoute.class));
+        }
+
+        @Test
+        @DisplayName("处置企业缺少经纬度时应明确报错（实测踩到的就是这条）")
+        void shouldRejectWhenDisposerHasNoCoordinates() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(22L);
+            order.setDisposerId(19L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+
+            WasteInfo waste = new WasteInfo();
+            waste.setId(22L);
+            waste.setLongitude(new BigDecimal("116.4074"));
+            waste.setLatitude(new BigDecimal("39.9042"));
+            when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
+
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(19L);
+            disposer.setEnterpriseName("北京处理集团");
+            // longitude / latitude 保持 null
+            when(disposerMapper.selectById(19L)).thenReturn(disposer);
+
+            assertThatThrownBy(() -> routeService.calculateRouteByOrder(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("处置企业的地址缺少经纬度坐标");
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+            verify(routeMapper, never()).insert(any(TransportRoute.class));
+        }
+
+        @Test
+        @DisplayName("处置企业不存在时应明确报错")
+        void shouldRejectWhenDisposerMissing() {
+            DisposalOrder order = new DisposalOrder();
+            order.setId(1L);
+            order.setWasteId(22L);
+            order.setDisposerId(999L);
+            when(orderMapper.selectById(1L)).thenReturn(order);
+
+            WasteInfo waste = new WasteInfo();
+            waste.setLongitude(new BigDecimal("116.4074"));
+            waste.setLatitude(new BigDecimal("39.9042"));
+            when(wasteInfoMapper.selectById(22L)).thenReturn(waste);
+            when(disposerMapper.selectById(999L)).thenReturn(null);
+
+            assertThatThrownBy(() -> routeService.calculateRouteByOrder(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("处置企业不存在");
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
         }
     }
 
