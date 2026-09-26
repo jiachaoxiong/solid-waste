@@ -1,0 +1,204 @@
+# 京津冀典型固废综合管理系统
+
+面向京津冀区域的固废 **产生 → 交易 → 运输 → 处置** 全流程管理平台。系统以「固废信息」为核心，
+把产废企业、处置企业、运输路线与数据统计串成一条可追踪的业务链路，并接入 AI 知识库问答辅助决策。
+
+- **后端**：Java 21 + Spring Boot 3.5.16，9 个 Maven 模块的单体应用
+- **前端**：Vue 3 + Vite + Element Plus + ECharts 单页应用（产废端 / 处置端 / 管理端三套界面）
+- **数据**：MySQL 5.7 + Flyway 版本化迁移；Redis 做缓存，Redis Stack 做 AI 向量检索
+
+---
+
+## 一、功能概览
+
+| 角色 | 主要功能 |
+| --- | --- |
+| **产废企业** | 工作台概览、企业信息维护、发布固废、我的固废（编辑/下架）、固废市场查看、订单管理（确认方案 / 确认完成并评价） |
+| **处置企业** | 工作台、企业信息维护、再生产品管理、固废市场接单、提交处置方案（含申报运输里程）、处置订单与进度、运输路线 |
+| **平台管理员** | 数据大屏（5 个真实统计接口）、企业入驻审核、固废分类管理、AI 知识库管理 |
+| **公开门户** | 平台首页与数据概览、固废列表/详情（无需登录） |
+| **AI 能力** | 基于 Redis Stack 向量库的知识库问答，回答附带引用来源 |
+
+## 二、技术栈
+
+| 层次 | 选型 |
+| --- | --- |
+| 语言 / 构建 | Java 21、Maven（多模块）、Vue 3.5、Vite 5、pnpm |
+| 框架 | Spring Boot 3.5.16、Spring Security + JWT（jjwt）、Spring AI 1.1.6 |
+| 持久层 | MyBatis-Plus 3.5.17、MySQL 5.7、Flyway 11（版本化迁移）、HikariCP |
+| 缓存 / 检索 | Redis 7（业务缓存，端口 **6380**）、Redis Stack（向量库，端口 **16379**） |
+| AI | DeepSeek（对话，OpenAI 兼容协议）、通义千问 text-embedding-v3（向量化） |
+| 前端 | Element Plus、ECharts、Pinia、Vue Router、Axios |
+| 接口文档 | Knife4j 4.4.0 / springdoc（`/doc.html`） |
+| 工程化 | 多环境 profile、Docker、GitHub Actions（后端 + 前端两段 CI） |
+
+## 三、项目结构
+
+```
+solid-waste/
+├── solid-waste-common      公共模块：统一响应体、全局异常处理、基础实体、枚举与工具
+├── solid-waste-auth        认证授权：登录注册、JWT 签发校验、过滤链、白名单
+├── solid-waste-enterprise  企业管理：产废/处置企业资料、入驻审核、缓存
+├── solid-waste-waste       固废管理：固废发布与查询、分类目录
+├── solid-waste-disposal    处置业务：处置方案、订单流转、状态机
+├── solid-waste-transport   运输路线：距离/耗时/成本估算、路线缓存
+├── solid-waste-statistics  数据统计：平台概览、地区/分类/趋势/排行、大屏接口
+├── solid-waste-ai          AI 能力：知识库、文档向量化、RAG 问答
+├── solid-waste-server      启动模块：配置、Flyway 迁移脚本、可执行 fat jar
+└── solid-waste-web         前端 SPA（Vite，开发端口 3000）
+```
+
+其他目录：
+
+| 路径 | 说明 |
+| --- | --- |
+| `docs/production-readiness-backlog.md` | **生产就绪清单 / 缺陷账本**：P0/P1/P2 问题、实测证据、修复与反事实验证记录 |
+| `docs/scripts/` | 端到端验证脚本（Node，直接打真实接口） |
+| `docs/patches/` | 框架升级（Boot 3.4→3.5、MyBatis-Plus 3.5.5→3.5.17、Java 17→21）的补丁 |
+| `docs/sql/` | 引入 Flyway 之前的增量 SQL 存档 |
+| `.github/workflows/ci.yml` | CI：后端 `mvn clean verify` + 前端构建与测试 |
+| `docker-compose.yml` | 业务 Redis 容器（`solid-waste-redis`，映射 6380） |
+
+## 四、快速开始
+
+### 0. 环境要求
+
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| JDK | **21** | `pom.xml` 中 `maven-compiler-plugin` 的 `<release>` 为 21 |
+| Maven | 3.8+ | 或直接用仓库自带的 `mvnw` |
+| MySQL | 5.7 | 开发环境实测版本 |
+| Redis | 7.x | 端口 **6380**（可用 `docker compose up -d` 起） |
+| Node.js / pnpm | 18+ / 8+ | 仅前端需要 |
+| Redis Stack | 可选 | 仅 AI 向量检索需要（端口 16379） |
+
+### 1. 创建数据库
+
+```sql
+CREATE DATABASE solid_waste DEFAULT CHARACTER SET utf8mb4;
+```
+
+> **表结构与分类字典无需手工导入**：首次启动时 Flyway 会自动执行
+> `V1__baseline_schema_and_seed.sql`（全量表结构 + 25 条固废分类）以及后续增量迁移 `V2`~`V4`。
+>
+> **演示数据需要另外导入（可选）**：`db/seed.sql` 提供企业 / 固废 / 订单的模拟数据。
+> ⚠️ 该脚本开头会**清空业务表**（仅保留 `admin` 与 `zhangsan` 账号），请勿在生产库执行：
+>
+> ```bash
+> mysql -uroot -p solid_waste < solid-waste-server/src/main/resources/db/seed.sql
+> ```
+>
+> 基线脚本只建表、不含业务数据，所以**空库启动后系统是可用的，只是没有演示数据**（大屏图表会接近全 0）。
+
+### 2. 配置环境变量
+
+复制 `.env.example` 为 `.env` 并按需填写（`dev` profile 已内置本地默认值，通常**无需改动**即可跑起来）：
+
+```bash
+SPRING_PROFILES_ACTIVE=dev     # dev 开箱即用；prod 必须显式指定
+DB_USERNAME=root
+DB_PASSWORD=your_db_password   # dev 默认 123456，生产必须注入
+REDIS_PORT=6380
+JWT_SECRET=your-256-bit-random-secret   # 生成：openssl rand -base64 32
+DEEPSEEK_API_KEY=...           # 仅 AI 问答需要
+QWEN_API_KEY=...               # 仅知识库向量化需要
+```
+
+> 未配置 AI 密钥时，**除 AI 问答外的功能全部可正常使用**（AI 相关接口会明确报错，不影响启动）。
+
+### 3. 启动后端
+
+```bash
+# 构建（含全部测试）
+./mvnw clean package          # Windows: mvnw.cmd clean package
+# 仅构建跳过测试
+./mvnw -DskipTests package
+
+# 运行
+java -jar solid-waste-server/target/solid-waste-server-1.0.0.jar
+```
+
+启动后：
+
+- 接口地址：<http://localhost:8080>
+- 接口文档：<http://localhost:8080/doc.html>
+- 健康检查：<http://localhost:8080/actuator/health>
+
+### 4. 启动前端
+
+```bash
+cd solid-waste-web
+pnpm install
+pnpm dev          # http://localhost:3000，/api 已代理到 8080
+```
+
+### 5. 演示账号
+
+| 账号 | 密码 | 角色 | 来源 |
+| --- | --- | --- | --- |
+| `admin` | `admin123` | 平台管理员 | `db/data.sql` |
+| `shougang` / `hegang` 等种子企业账号 | `123456` | 产废 / 处置企业 | `db/seed.sql`（密码统一为 123456） |
+
+也可以直接在登录页**注册**新的企业账号（产废 / 处置），完善「企业信息」后等待管理员审核。
+
+> ⚠️ 上述均为**演示用弱口令**，正式部署前必须修改，并且不要让演示账号存在于生产库。
+
+## 五、测试
+
+```bash
+# 后端：258 个用例（JUnit 5 + Mockito + AssertJ）
+./mvnw test
+
+# 前端：136 个用例（Vitest + @vue/test-utils）
+cd solid-waste-web && pnpm test
+```
+
+工程约定：**关键缺陷修复都配有反事实验证**——把修复回退后测试必须失败，否则认为测试无效。
+前后端字段契约也有测试兜底（见 `solid-waste-web/src/views/__tests__/`）：
+从 Java 源码解析字段名，断言前端**发出去**的 payload 与**读回来**的字段都真实存在，
+用来拦住「字段名错配」这类不报错、只静默丢数据的缺陷。
+
+## 六、数据库与迁移
+
+| 脚本 | 内容 |
+| --- | --- |
+| `V1__baseline_schema_and_seed.sql` | 基线：**全量表结构 + 25 条固废分类字典**（不含业务演示数据） |
+| `V2__add_audit_columns.sql` | 审计字段（创建人 / 更新人 / 时间） |
+| `V3__add_missing_business_columns.sql` | 补齐「前端有输入框、后端没有列」的字段（企业简介、固废备注、预计周期、方案备注等） |
+| `V4__add_declared_distance.sql` | 处置企业**申报运输里程**（`t_disposal_order.declared_distance`） |
+
+另有两个**非迁移**脚本（需手工执行，不参与 Flyway）：`db/data.sql`（初始化管理员账号与固废分类）、
+`db/seed.sql`（完整业务演示数据，执行前会清空业务表）。
+
+约定：**表结构变更只允许新增迁移脚本**，不修改已应用的脚本（`validate-on-migrate: true` 会校验）；
+新增列一律允许 NULL 且不给默认值，避免用 `0`/`''` 伪造出「用户填过」的假象。
+
+## 七、安全说明
+
+- **仓库内不含任何真实密钥**：所有敏感配置均为 `${ENV_VAR:placeholder}` 形式，真实值只从环境变量注入。
+- `prod` profile **不提供任何连接信息的默认值**，缺少必需变量时应用直接启动失败——宁可起不来，
+  也不静默连错库或用弱密码连生产库（见 `application-prod.yml`）。
+- `dev` profile 的默认值（`root/123456`、`dev-only-insecure-secret-...`）**仅供本地开发**，
+  已在配置与 `.env.example` 中显式标注为不安全。
+- ⚠️ **如果你曾把真实密钥提交进本仓库**：Git 历史会保留它，请立即到服务商处**轮换密钥**，
+  并用 `git filter-repo` / `git filter-branch` 清理历史后强推（清理不能替代轮换）。
+- 公开接口（`/api/public/**`）不需要登录，请勿在其中返回联系方式等敏感字段。
+
+## 八、已知限制
+
+生产就绪清单见 [`docs/production-readiness-backlog.md`](docs/production-readiness-backlog.md)，其中重要的几条：
+
+1. **里程依赖处置企业申报**：系统没有录入经纬度的入口，按坐标估算对同城两端会退化为 0 公里，
+   因此运输里程以处置企业提交方案时**申报的值**为准，页面同时标注「系统估算」与「申报」两个口径。
+2. **数据库无外键约束**，引用完整性由应用层保证；种子数据中存在少量订单引用了不存在的固废。
+3. **统计接口是「整表取数 + 内存聚合」**（无 GROUP BY / SUM 下推），数据量增长后是最先出现的性能瓶颈。
+4. **登录限流为单机内存实现**，多实例部署不共享计数。
+5. **JWT 无吊销与刷新机制**，签发后只能等过期。
+6. **公开接口尚未脱敏**：企业联系电话等字段目前原样返回。
+7. 部分图表在大屏上会显得稀疏——这是**真实数据量**的反映，而非渲染问题。
+
+## 九、免责声明
+
+本项目为学习与演示用途。种子数据中的企业名称、信用代码、联系方式等**均为虚构**，
+向量化的知识库文档亦为公开资料整理，不构成任何实际处置建议。生产使用前请完成
+第 8 节所列事项，并按实际业务口径重新校准统计与里程算法。
