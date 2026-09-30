@@ -11,7 +11,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
 
@@ -25,7 +27,9 @@ import java.util.stream.Collectors;
  * 核心流程（RAG 检索增强生成）：
  * <ol>
  *   <li><b>问题向量化</b>：将用户问题通过通义千问 Embedding 模型转为向量</li>
- *   <li><b>知识库检索 Top-K</b>：在 Redis VectorStore 中检索最相似的 Top-3 文档片段</li>
+ *   <li><b>知识库检索 Top-K</b>：在 Redis VectorStore 中检索最相似的文档片段
+ *       （条数由 {@code rag.top-k} 决定，默认 3；低于 {@code rag.similarity-threshold}
+ *       的片段会被直接丢弃，因此"检索结果为空"是正常业务结果而非故障）</li>
  *   <li><b>上下文增强</b>：将检索到的文档片段作为上下文注入 system prompt</li>
  *   <li><b>LLM 生成</b>：DeepSeek Chat 模型基于增强后的上下文生成专业回答</li>
  * </ol>
@@ -66,6 +70,18 @@ public class ChatServiceImpl implements ChatService {
      */
     private final ChatClient chatClient;
     /**
+     * 对话模型 —— 本类只用它<b>读取当前实际配置的模型名</b>，不直接发起调用
+     * <p>
+     * 存在的唯一理由是消除"落库模型名"与"真实模型"之间的漂移：
+     * 该名称此前是硬编码字符串，改 {@code spring.ai.openai.chat.options.model} 不会同步，
+     * 于是 {@code t_ai_conversation.model} 长期记着旧模型名（实测 45 条记录全部失真）。
+     * 现在改为向模型自身查询，配置即事实来源。
+     * <p>
+     * 注意：这里注入的是 {@code ChatModel}（对话模型 Bean），与 {@code ChatClient} 的区别是
+     * ChatClient 是"带 advisor 的调用门面"，而 ChatModel 持有选项（含模型名）。
+     */
+    private final ChatModel chatModel;
+    /**
      * AI 对话记录的 MyBatis-Plus Mapper
      * <p>
      * 同样由构造器注入。落库失败会抛出运行时异常并中断本次对话的返回，
@@ -82,11 +98,24 @@ public class ChatServiceImpl implements ChatService {
     private final ObjectMapper objectMapper;
 
     /**
+     * 无法确定模型名时的落库占位值
+     * <p>
+     * 刻意不用"某个具体模型名"兜底：那样会把"读不到配置"伪装成"用的是这个模型"，
+     * 与本次修复要消除的失真问题同类。{@code unknown} 是一个一眼能看出"没取到"的值。
+     */
+    private static final String UNKNOWN_MODEL = "unknown";
+
+    /**
      * 固废管理领域专用系统提示词（注入到每次 LLM 调用的 system message 中）
      * <p>
      * 用 Java 文本块书写，保留换行与缩进，便于直接对照修改。
      * 它的作用是<b>限定回答领域与语气</b>，并显式要求"优先引用知识库内容、超出范围要如实告知"，
      * 这是抑制模型幻觉的主要手段（属于提示词层面的软约束，不是硬校验）。
+     * <p>
+     * 同时明确要求：<b>检索为空或检索内容与问题无关时，必须先声明"知识库中没有找到相关内容"</b>，
+     * 再基于通用知识回答并注明未经佐证。这条约束是配合 {@code rag.similarity-threshold}
+     * （检索加了下限后必然出现空结果）而加的 —— 没有它，模型会在空上下文下凭训练记忆作答，
+     * 而用户看到"没有引用来源"也未必意识到答案缺乏依据。
      * <p>
      * 注意：该常量与 {@code AiConfig#chatClient} 中的 {@code QuestionAnswerAdvisor} 是两个独立的
      * 提示词来源 —— advisor 会把检索到的片段拼进<b>用户消息</b>，而本提示词是<b>系统消息</b>，
@@ -100,8 +129,22 @@ public class ChatServiceImpl implements ChatService {
             - 固废相关政策法规（京津冀地区）
             - 平台使用帮助（固废发布、处置交易、运输路线等）
 
-            请使用简洁、专业的语言回答，优先引用知识库中的内容。
-            如果问题超出你的知识范围，请如实告知用户。
+            回答要求：
+            1. 若上下文中提供了知识库内容且与问题相关，优先依据它回答，不要与之矛盾。
+            2. 若没有提供知识库内容，或提供的内容与问题无关，请先明确说明
+               "平台知识库中没有找到相关内容"，再基于通用知识简要回答，
+               并注明这部分内容未经平台知识库佐证。
+            3. 绝对不要编造知识库中不存在的条款、标准编号、文件名称或统计数据。
+            4. 若问题超出固废管理与本平台范围，请如实告知用户。
+            5. 使用简洁、专业的语言，不要输出 HTML、脚本或 Markdown 代码块。
+            6. 涉及本平台自身经营数据的问题（企业数量、固废发布量、处置量、订单趋势、
+               城市分布、分类占比、完成率等）必须调用工具查询后回答，
+               不要凭知识库内容或自身记忆估算、编造数字；
+               若工具返回空数据，就如实说明"平台当前没有相关数据"。
+               工具返回的数字可以直接引用，但不要自行推算出工具没有给出的指标。
+
+            说明：第 2、3 条是针对"检索为空仍强行作答"的约束 —— 检索加了相似度下限后，
+            无关问题会返回空结果，此时如实声明远比编造一个像样的答案更符合预期。
             """;
 
     /**
@@ -117,8 +160,10 @@ public class ChatServiceImpl implements ChatService {
      * 数据库写入失败会抛出运行时异常，导致用户拿不到已经生成好的回答（而费用已经产生）；
      * 只有引用来源的 JSON 序列化做了降级处理。
      * <p>
-     * 注意：回答使用的模型名 {@code deepseek-v4-flash} 在本方法内<b>硬编码</b>，
-     * 与 yml 中的模型配置各自独立，换模型时两处都要改，否则对话记录里的模型名会失真。
+     * 注意：落库的模型名由 {@link #resolveModelName()} 从对话模型的配置中读取，
+     * <b>不再是硬编码字符串</b> —— 历史缺陷是它曾写死为 {@code deepseek-v4-flash}，
+     * 与 yml 的 {@code spring.ai.openai.chat.options.model} 各自独立，导致换模型后
+     * 记录里长期是旧名（实测 45 条记录全部与真实模型不符）。
      *
      * @param userId  用户ID（未登录为0）
      *                <p>
@@ -167,8 +212,10 @@ public class ChatServiceImpl implements ChatService {
                     .chatResponse();
         } else {
             // 无过滤条件的全局 RAG 调用
-            // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-3，
-            // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文
+            // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-K，
+            // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文；
+            // 相似度下限（rag.similarity-threshold）会把"不相关但恰好最近"的片段挡掉，
+            // 但跨领域强相关内容仍可能混入 —— 需要严格隔离时应传 kbId
             response = chatClient.prompt()
                     .system(SYSTEM_PROMPT)
                     .user(question)
@@ -199,8 +246,8 @@ public class ChatServiceImpl implements ChatService {
             // 引用来源只是附加信息，不值得为它丢掉整条对话记录
             conv.setSources("[]");
         }
-        // 硬编码模型名：与 yml 的 spring.ai.openai.chat.options.model 相互独立，改配置不会同步这里
-        conv.setModel("deepseek-v4-flash");
+        // 模型名取自对话模型的配置（不再是硬编码），保证记录与实际使用的模型一致
+        conv.setModel(resolveModelName());
         conversationMapper.insert(conv);
 
         log.info("RAG 回答完成: sessionId={}, sources={}", request.getSessionId(), sources.size());
@@ -209,6 +256,37 @@ public class ChatServiceImpl implements ChatService {
                 .sources(sources)
                 .sessionId(request.getSessionId())
                 .build();
+    }
+
+    /**
+     * 解析本次对话实际使用的模型名（用于落库留痕）
+     * <p>
+     * 取值来源是对话模型自身的默认选项（即 {@code spring.ai.openai.chat.options.model}），
+     * 因此<b>改配置即同步</b>，不存在第二处需要维护的模型名。
+     * <p>
+     * 本方法刻意<b>不抛异常</b>：走到这里时 LLM 已经生成完毕、费用已经产生，
+     * 为了一个审计字段而丢掉已经付费的回答是不划算的；
+     * 取不到时降级为 {@link #UNKNOWN_MODEL}，宁可记不准也不丢回答。
+     *
+     * @return 模型名
+     *         <p>
+     *         恒为非 null 且非空白：配置缺失、选项为 null 或读取过程抛异常时
+     *         统一返回 {@link #UNKNOWN_MODEL}
+     */
+    private String resolveModelName() {
+        try {
+            ChatOptions options = chatModel.getDefaultOptions();
+            String model = (options == null) ? null : options.getModel();
+            if (model != null && !model.isBlank()) {
+                return model;
+            }
+            // 选项存在但没有模型名：属于配置缺失，记 warn 以便与"provider 未回显"区分
+            log.warn("对话模型未配置模型名，落库记为 {}", UNKNOWN_MODEL);
+        } catch (RuntimeException e) {
+            // 读取选项本身失败（例如自定义 ChatModel 实现未正确初始化）不应影响回答返回
+            log.warn("读取对话模型名失败，落库记为 {}: {}", UNKNOWN_MODEL, e.toString());
+        }
+        return UNKNOWN_MODEL;
     }
 
     /**

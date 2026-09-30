@@ -30,8 +30,16 @@
           </div>
 
           <!-- 对话记录 -->
+          <!--
+            ★ 必须用 {{ }} 插值而不是 v-html：msg.content 是 LLM 生成的文本，
+            而模型输出受知识库文档内容影响（管理员上传的文档、甚至提问本身都可能诱导
+            模型复述出 HTML）。v-html 会把这段文本当 HTML 执行 —— 本组件是**全站悬浮、
+            匿名可用**的入口，等于给了一个持久化的存储型 XSS 通道：
+            上传一篇含 <img src=x onerror=...> 的文档即可在任意访客浏览器里执行脚本。
+            换行由 CSS 的 white-space: pre-wrap 负责，因此这里不需要 <br/> 也不需要转义函数。
+          -->
           <div v-for="(msg, idx) in messages" :key="idx" class="ai-msg" :class="msg.role">
-            <div class="ai-msg-content" v-html="formatMsg(msg.content)"></div>
+            <div class="ai-msg-content">{{ msg.content }}</div>
             <!-- 引用来源 -->
             <div v-if="msg.sources && msg.sources.length > 0" class="ai-sources">
               <div class="source-title">📚 参考来源：</div>
@@ -39,6 +47,14 @@
                 <el-icon><Link /></el-icon>
                 <span>{{ s.filename }}</span>
               </div>
+            </div>
+            <!--
+              未命中知识库时的显式提示：以前"没有引用来源"和"有引用来源但恰好都为空"
+              在界面上完全一样，用户会把无依据的回答误当成有依据的。
+            -->
+            <div v-else-if="msg.role === 'assistant' && msg.answered" class="ai-sources ai-sources-empty">
+              <div class="source-title">未命中知识库</div>
+              <div class="source-item">以下内容基于模型的通用知识，未经平台知识库佐证</div>
             </div>
           </div>
 
@@ -118,7 +134,10 @@ async function sendMessage() {
     messages.value.push({
       role: 'assistant',
       content: res.data?.answer || '抱歉，我没有理解你的问题，请换个方式再问一次。',
-      sources: res.data?.sources || []
+      sources: res.data?.sources || [],
+      // 只有"真正走完一次 AI 调用"的消息才允许展示"未命中知识库"提示，
+      // 否则本地兜底文案（如网络异常）也会被标成"基于通用知识"，属于误导
+      answered: true
     })
   } catch (e) {
     messages.value.push({
@@ -131,12 +150,6 @@ async function sendMessage() {
     await nextTick()
     scrollToBottom()
   }
-}
-
-/** 格式化消息文本，将换行转为 <br/> */
-function formatMsg(text) {
-  if (!text) return ''
-  return text.replace(/\n/g, '<br/>')
 }
 
 /** 滚动消息列表到底部 */
@@ -226,6 +239,10 @@ function scrollToBottom() {
   border-radius: 12px;
   font-size: 13px;
   line-height: 1.6;
+  /* 换行由 CSS 负责，替代原先"把 \n 替换成 <br/> 再交给 v-html"的做法（那会引入 XSS）：
+     pre-wrap 既保留换行与空格，又不会把文本当 HTML 解析 */
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .ai-msg.user .ai-msg-content {
   background: #2D8A56;
@@ -259,6 +276,14 @@ function scrollToBottom() {
   color: #2D8A56;
   font-weight: 600;
   margin-bottom: 4px;
+}
+/* 未命中知识库的提示：浅灰+虚线边，视觉上明确区别于"有引用来源"的绿色块 */
+.ai-sources-empty {
+  background: #f4f4f5;
+  border: 1px dashed #dcdfe6;
+}
+.ai-sources-empty .source-title {
+  color: #909399;
 }
 .source-item {
   color: #909399;

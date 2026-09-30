@@ -175,11 +175,15 @@ class ChatServiceImplSourceExtractionTest {
                 .searchRequest(SearchRequest.builder().topK(3).build())
                 .build();
 
-        ChatClient chatClient = ChatClient.builder(new FixedAnswerChatModel(answer))
+        // 同一个模型对象既充当"回答的模型"，也充当"提供配置模型名的模型"：
+        // ChatServiceImpl 需要用后者把实际模型名写进对话记录
+        FixedAnswerChatModel chatModel = new FixedAnswerChatModel(answer);
+        ChatClient chatClient = ChatClient.builder(chatModel)
                 .defaultAdvisors(advisor)
                 .build();
 
-        return new ChatServiceImpl(chatClient, mock(AiConversationMapper.class), new ObjectMapper());
+        return new ChatServiceImpl(chatClient, chatModel,
+                mock(AiConversationMapper.class), new ObjectMapper());
     }
 
     private ChatRequestDTO buildRequest(String question, String sessionId, Long kbId) {
@@ -208,6 +212,19 @@ class ChatServiceImplSourceExtractionTest {
         public ChatResponse call(Prompt prompt) {
             return ChatResponse.builder()
                     .generations(List.of(new Generation(new AssistantMessage(this.answer))))
+                    .build();
+        }
+
+        /**
+         * 提供"配置中的模型名"，供 {@code ChatServiceImpl#resolveModelName} 读取
+         * <p>
+         * 不打桩成空实现：本类要同时扮演"真实对话模型"，而真实的对话模型
+         * （如自动装配的 {@code OpenAiChatModel}）一定带着 yml 配置的模型名。
+         */
+        @Override
+        public org.springframework.ai.chat.prompt.ChatOptions getDefaultOptions() {
+            return org.springframework.ai.openai.OpenAiChatOptions.builder()
+                    .model("test-chat-model")
                     .build();
         }
     }

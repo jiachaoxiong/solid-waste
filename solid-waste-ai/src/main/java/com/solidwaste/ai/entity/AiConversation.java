@@ -94,11 +94,16 @@ public class AiConversation implements Serializable {
     private String sources;
 
     /**
-     * 生成回答使用的 AI 模型名称（如 deepseek-v4-flash）
+     * 生成回答使用的 AI 模型名称（如 deepseek-flash）
      * <p>
-     * 注意：该值是 {@code ChatServiceImpl} 中的<b>硬编码字符串</b>，
-     * 与 {@code application.yml} 里 {@code spring.ai.openai.chat.options.model} 相互独立 ——
-     * 换模型时若只改配置，这条记录会继续写入旧模型名，造成审计信息失真。
+     * 该值由 {@code ChatServiceImpl#resolveModelName()} 从<b>对话模型自身的配置</b>读取，
+     * 与 {@code application.yml} 的 {@code spring.ai.openai.chat.options.model} 同源，
+     * 因此换模型只需改配置，记录会随之更新。
+     * <p>
+     * <b>历史缺陷</b>：该字段曾是硬编码字符串 {@code deepseek-v4-flash}，
+     * 与配置相互独立 —— 实测 45 条历史记录全部记着这个旧名，而请求实际使用的是
+     * 配置中的 {@code deepseek-flash}，审计信息长期失真。
+     * 读取失败时写入 {@code unknown}（不会伪装成某个具体模型）。
      */
     private String model;
 

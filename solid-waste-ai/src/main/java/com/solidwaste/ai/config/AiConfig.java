@@ -1,5 +1,8 @@
 package com.solidwaste.ai.config;
 
+import java.util.List;
+
+import com.solidwaste.ai.tool.AiTool;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.model.ChatModel;
@@ -152,6 +155,35 @@ public class AiConfig {
     private boolean vectorStoreInitializeSchema;
 
     /**
+     * RAG 检索返回的最大片段数（Top-K）
+     * <p>
+     * 取自 {@code rag.top-k}，默认 3。该值此前<b>写死在代码里</b>（{@code topK(3)}），
+     * 调整召回条数必须改代码并重新编译；现在提高到配置层。
+     * 调大能提升召回率，但每多一条就多一份上下文 token（直接对应费用与延迟）。
+     */
+    @Value("${rag.top-k:3}")
+    private int ragTopK;
+
+    /**
+     * RAG 检索的相似度下限（0~1，越大越严格）
+     * <p>
+     * 取自 {@code rag.similarity-threshold}，默认 0.5。
+     * <p>
+     * <b>为什么必须设置</b>：Spring AI 的 {@code SearchRequest} 默认值是
+     * {@code SIMILARITY_THRESHOLD_ACCEPT_ALL}（即 0，<b>全部接受</b>），
+     * 意味着"今天天气怎么样"这类与知识库毫无关系的问题，也会被硬塞进 3 个
+     * 最相似（但实际不相关）的片段；再叠加系统提示词里"优先引用知识库内容"的要求，
+     * 等于鼓励模型拿无关材料编造答案。设为下限后，不相关的问题会检索为空，
+     * 由提示词中的"无依据须声明"分支接管。
+     * <p>
+     * 注意：该阈值与 Embedding 模型强相关（本项目用 {@code text-embedding-v3}）。
+     * <b>换 Embedding 模型必须重新标定此值</b>：不同模型的相似度分布不可直接比较，
+     * 沿用旧阈值会表现为"检索永远为空"或"阈值形同虚设"。
+     */
+    @Value("${rag.similarity-threshold:0.5}")
+    private double ragSimilarityThreshold;
+
+    /**
      * 通义千问 EmbeddingModel —— 用于文档向量化和问题向量化
      * <p>
      * 文档入库与用户提问<b>共用同一个向量模型</b>，这是 RAG 能检索到结果的前提：
@@ -263,6 +295,10 @@ public class AiConfig {
      * 这里是整个 RAG 的"总装线"：把 DeepSeek 对话模型与 Redis 向量库通过
      * {@code QuestionAnswerAdvisor} 绑定，后续调用方只需 {@code prompt().user(问题).call()}，
      * 检索、上下文拼装、生成三步会自动完成。
+     * <p>
+     * 同时把容器中<b>所有 {@link AiTool} 实现</b>注册为可调用工具（function calling），
+     * 使 AI 能从"只会答知识库"扩展到"能查平台真实数据"。工具由业务模块提供，
+     * 本模块通过标记接口收集，因此<b>新增工具不需要改这里</b>。
      *
      * @param chatModel   对话模型
      *                    <p>
@@ -272,25 +308,39 @@ public class AiConfig {
      *                    <p>
      *                    即 {@link #vectorStore(EmbeddingModel)} 的产物，不可为 null；
      *                    注入的是接口类型，因此本方法对具体向量库实现无感知。
-     * @return 带默认 advisor 的 ChatClient 实例
+     * @param aiTools     所有 AI 工具实现
+     *                    <p>
+     *                    由 Spring 收集（可能为空列表，注入空集合不会报错）。
+     *                    工具一旦注册，模型就能<b>自主决定</b>是否调用、调用几次，
+     *                    因此对匿名接口暴露的工具必须是只读、无副作用、不含个人数据的，
+     *                    详见 {@link AiTool} 的安全约束。
+     * @return 带默认 advisor 与默认工具的 ChatClient 实例
      *         <p>
      *         单例、线程安全；<b>默认 advisor 会让每一次对话都发生一次向量检索</b>，
      *         即使问题与知识库无关 —— 这既是 RAG 的能力，也是每次对话都产生
      *         Embedding 调用与检索开销的原因。
      *         <p>
-     *         另注意 {@code topK(3)} 写死在代码里：召回数量不由配置控制，
-     *         调整召回条数需要改这里并重新编译。
+     *         召回条数与相似度下限分别取自 {@code rag.top-k}（默认 3）与
+     *         {@code rag.similarity-threshold}（默认 0.5），<b>均不再写死在代码里</b>。
+     *         低于阈值的片段会被直接丢弃，因此"知识库没有相关内容"时检索结果为空，
+     *         这是期望行为而非故障。
      */
     @Bean
-    public ChatClient chatClient(ChatModel chatModel, VectorStore vectorStore) {
+    public ChatClient chatClient(ChatModel chatModel, VectorStore vectorStore, List<AiTool> aiTools) {
         return ChatClient.builder(chatModel)
                 // 默认 advisor：每次调用都会先去向量库召回 Top-K 片段，再拼进提示词
                 .defaultAdvisors(
                         QuestionAnswerAdvisor.builder(vectorStore)
-                                // 只取最相似的 3 个片段：兼顾上下文质量与 token 成本
-                                .searchRequest(SearchRequest.builder().topK(3).build())
+                                // 同时约束"最多召回几条"与"至少要多相似"，两者都由 rag.* 配置控制
+                                .searchRequest(SearchRequest.builder()
+                                        .topK(ragTopK)
+                                        .similarityThreshold(ragSimilarityThreshold)
+                                        .build())
                                 .build()
                 )
+                // 默认工具：平台统计等只读能力，使模型能回答"平台上有多少…"这类问题。
+                // 传空数组是合法且安全的（等于"本次没有任何工具可用"）
+                .defaultTools(aiTools.toArray())
                 .build();
     }
 }

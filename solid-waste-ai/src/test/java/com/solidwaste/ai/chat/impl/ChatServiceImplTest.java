@@ -15,8 +15,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.openai.OpenAiChatOptions;
 
 import java.util.List;
 
@@ -30,6 +32,11 @@ import static org.mockito.Mockito.*;
  * 使用 Mockito RETURNS_DEEP_STUBS 模拟 ChatClient fluent API 链。
  * 注意：Spring AI 1.0.0-M6 的 fluent API 包含 advisors() 等复杂重载方法，
  * DEEP_STUBS 难以精确匹配，因此只测试核心调用路径（无知识库过滤场景）。
+ * <p>
+ * <b>关于落库模型名的断言</b>：本测试不再断言某个写死的模型名，而是先让
+ * {@code ChatModel#getDefaultOptions()} 返回一个<b>测试专用</b>的模型名
+ * （{@value #CONFIGURED_MODEL}），再断言它被原样落库 —— 这证明了模型名来自配置读取，
+ * 而不是代码里的字面量。若把实现改回硬编码，本断言立即失败。
  *
  * @author solid-waste
  */
@@ -37,8 +44,20 @@ import static org.mockito.Mockito.*;
 @DisplayName("ChatServiceImpl 单元测试")
 class ChatServiceImplTest {
 
+    /** 打桩的"配置中的模型名"：刻意用一个真实环境不可能出现的值，避免与硬编码值巧合相等 */
+    private static final String CONFIGURED_MODEL = "configured-model-under-test";
+
     @Mock(answer = org.mockito.Answers.RETURNS_DEEP_STUBS)
     private ChatClient chatClient;
+
+    /**
+     * 对话模型桩 —— 只用于回答"当前配置的模型名是什么"
+     * <p>
+     * 用 {@code lenient()} 打桩：{@code resolveModelName} 是本类唯一的用途，
+     * 但部分用例（例如断言异常传播的用例）不会走到它，严格模式下会报"多余打桩"。
+     */
+    @Mock
+    private ChatModel chatModel;
 
     @Mock
     private AiConversationMapper conversationMapper;
@@ -49,7 +68,9 @@ class ChatServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        chatService = new ChatServiceImpl(chatClient, conversationMapper, objectMapper);
+        lenient().when(chatModel.getDefaultOptions())
+                .thenReturn(OpenAiChatOptions.builder().model(CONFIGURED_MODEL).build());
+        chatService = new ChatServiceImpl(chatClient, chatModel, conversationMapper, objectMapper);
     }
 
     @Nested
@@ -79,7 +100,8 @@ class ChatServiceImplTest {
             AiConversation saved = captor.getValue();
             assertThat(saved.getUserId()).isEqualTo(1L);
             assertThat(saved.getQuestion()).isEqualTo("什么是固废分类？");
-            assertThat(saved.getModel()).isEqualTo("deepseek-v4-flash");
+            // 关键断言：落库的模型名等于"配置里那个"，而不是代码里的字面量
+            assertThat(saved.getModel()).isEqualTo(CONFIGURED_MODEL);
         }
 
         /**
@@ -101,6 +123,32 @@ class ChatServiceImplTest {
             ArgumentCaptor<AiConversation> captor = ArgumentCaptor.forClass(AiConversation.class);
             verify(conversationMapper).insert(captor.capture());
             assertThat(captor.getValue().getUserId()).isEqualTo(0L);
+        }
+
+        /**
+         * 测试：模型未配置模型名时，落库为 unknown 而不是某个具体模型名
+         * <p>
+         * 这是"宁可记不准，也不伪装成某个模型"的约定：把读不到配置的情况
+         * 伪装成 {@code deepseek-flash} 会重现本次修复要消除的失真。
+         */
+        @Test
+        @DisplayName("模型名缺失 - 落库为 unknown 且不影响回答返回")
+        void shouldRecordUnknownModelWhenOptionsMissing() {
+            when(chatModel.getDefaultOptions()).thenReturn(null);
+            ChatRequestDTO request = buildRequest("固废怎么分类？", "session-002", null);
+
+            ChatResponse mockResponse = mockChatResponse("按来源与性质分类。");
+            when(chatClient.prompt().system(anyString()).user(anyString()).call().chatResponse())
+                    .thenReturn(mockResponse);
+
+            ChatResponseVO result = chatService.chat(0L, request);
+
+            // 取不到模型名不应影响回答（LLM 已经生成、费用已经产生）
+            assertThat(result.getAnswer()).isEqualTo("按来源与性质分类。");
+
+            ArgumentCaptor<AiConversation> captor = ArgumentCaptor.forClass(AiConversation.class);
+            verify(conversationMapper).insert(captor.capture());
+            assertThat(captor.getValue().getModel()).isEqualTo("unknown");
         }
     }
 

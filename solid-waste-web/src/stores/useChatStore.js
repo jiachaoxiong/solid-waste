@@ -1,5 +1,10 @@
 /**
  * AI 客服状态管理 —— 从 AiChatWidget.vue 抽离，便于复用
+ * <p>
+ * <b>⚠️ 当前全项目没有任何组件引用本 store</b>（AI 客服实际由
+ * {@code views/components/AiChatWidget.vue} 自行维护状态）。保留它是为了将来复用，
+ * 但请注意它是<b>第二份实现</b>：改动 AI 客服的对话数据结构（如消息字段名、
+ * 引用来源的判空语义）时必须同步 AiChatWidget.vue，否则一旦启用就会出现两套行为。
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
@@ -38,7 +43,10 @@ export const useChatStore = defineStore('chat', () => {
       messages.value.push({
         role: 'assistant',
         content: res.data?.answer || '抱歉，我没有理解你的问题。',
-        sources: res.data?.sources || []
+        sources: res.data?.sources || [],
+        // 与 AiChatWidget.vue 一致：只有真正走完 AI 调用的消息才标记为"已回答"，
+        // 用于区分"未命中知识库"与"本地兜底文案"
+        answered: true
       })
     } catch {
       messages.value.push({
