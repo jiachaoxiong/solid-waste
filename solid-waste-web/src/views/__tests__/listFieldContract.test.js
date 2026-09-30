@@ -183,7 +183,10 @@ const CASES = [
       'solid-waste-ai/src/main/java/com/solidwaste/ai/entity/KnowledgeDocument.java',
       'solid-waste-common/src/main/java/com/solidwaste/common/BaseEntity.java'
     ],
-    prefixes: ['row'],
+    // row：两张表格的行；currentDoc：「查看内容」对话框持有的那一行文档。
+    // 对话框直接复用列表返回的 content 字段（不再发额外请求），因此它读的字段
+    // 必须与 KnowledgeDocument 一致，否则正文会静默显示为空。
+    prefixes: ['row', 'currentDoc'],
     allowExtra: []
   },
   {

@@ -84,8 +84,9 @@
           </template>
         </el-table-column>
         <el-table-column prop="createTime" label="上传时间" width="180" />
-        <el-table-column label="操作" width="80">
+        <el-table-column label="操作" width="150">
           <template #default="{ row }">
+            <el-button type="primary" link @click="showDocContent(row)">查看内容</el-button>
             <el-button type="danger" link @click="handleDeleteDoc(row.id)">删除</el-button>
           </template>
         </el-table-column>
@@ -110,11 +111,35 @@
         <el-button @click="docsVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <!--
+      文档内容对话框 —— 上传后到底解析出了什么内容
+      「分段数」「向量未生效」这些状态都只是间接指标，真正决定 AI 能检索到什么的是这段正文。
+      数据直接取自文档列表接口返回的 content 字段（后端 listDocuments 本就带全文），
+      因此打开本对话框不会再发额外请求。
+    -->
+    <el-dialog v-model="contentVisible" title="文档内容（解析后的正文）" width="760px">
+      <div class="content-meta">
+        <span>文件名：<b>{{ currentDoc?.filename }}</b></span>
+        <span>分段数：{{ currentDoc?.chunkCount ?? '—' }}</span>
+        <span>正文长度：{{ contentLength }} 字</span>
+      </div>
+      <!--
+        ★ 必须用 {{ }} 纯文本渲染，不能用 v-html：这段内容完全来自用户上传的文件，
+        上传一个含 <img src=x onerror=...> 的 txt 就能让脚本在管理员浏览器里执行
+        （存储型 XSS，与 AiChatWidget 曾经的问题同一类）。
+      -->
+      <pre v-if="currentDoc?.content" class="doc-content">{{ currentDoc.content }}</pre>
+      <div v-else class="content-empty">{{ emptyContentHint }}</div>
+      <template #footer>
+        <el-button @click="contentVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getKnowledgeBaseList, createKnowledgeBase, deleteKnowledgeBase, getDocumentList, uploadDocument, deleteDocument, rebuildVectors } from '../../api/ai'
 import PageHeader from '@/components/PageHeader.vue'
@@ -160,6 +185,35 @@ const fileUploadRef = ref(null)
 const uploading = ref(false)
 /** 向量重建中状态 */
 const rebuilding = ref(false)
+/** 文档内容对话框可见性 */
+const contentVisible = ref(false)
+/** 当前查看内容的文档（直接引用列表里那一行，避免再发一次请求） */
+const currentDoc = ref(null)
+
+/**
+ * 正文长度
+ * <p>
+ * 这个数字是判断"解析是否正常"的第一线索：分段数为 1 且正文极短，
+ * 通常说明 Tika 没抽出多少文字（扫描版 PDF、加密文档等），而不是检索问题。
+ */
+const contentLength = computed(() => currentDoc.value?.content?.length ?? 0)
+
+/**
+ * 没有留存正文时的提示 —— 按状态区分原因，直接告诉用户下一步该做什么
+ * <p>
+ * 尤其要讲清"没有正文就无法重建向量"这件事：否则用户在列表里点「重建向量」
+ * 却发现这篇文档没被修好，会以为是重建功能坏了（实现里这种情况是<b>跳过</b>，不是失败）。
+ */
+const emptyContentHint = computed(() => {
+  switch (currentDoc.value?.status) {
+    case 2:
+      return '该文档解析失败，没有留存任何正文。请删除后重新上传。'
+    case 0:
+      return '该文档仍在处理中，暂无正文。请稍后刷新列表查看。'
+    default:
+      return '该文档没有留存正文（可能是早期记录）。没有正文就无法重建向量，只能重新上传。'
+  }
+})
 
 onMounted(() => { loadKbList() })
 
@@ -290,6 +344,17 @@ async function handleDeleteDoc(docId) {
 }
 
 /**
+ * 查看文档解析后的正文
+ * <p>
+ * 不做任何截断：用户需要确认的就是"我上传的文件到底被解析成了什么"，
+ * 截断反而会掩盖问题（例如末尾全是乱码）。内容较长时靠对话框内的滚动查看。
+ */
+function showDocContent(row) {
+  currentDoc.value = row
+  contentVisible.value = true
+}
+
+/**
  * 重建当前知识库的全部向量
  * <p>
  * 用于修复"文档显示已完成、检索却查不到"（向量库重启丢数据、索引未生效）。
@@ -327,5 +392,38 @@ async function handleRebuild() {
   color: #b88230;
   font-size: 12px;
   line-height: 1.6;
+}
+/* 文档内容对话框顶部的元信息行 */
+.content-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin-bottom: 8px;
+  color: #606266;
+  font-size: 12px;
+}
+/* 解析后的正文：pre + pre-wrap 保留原始换行，字体沿用页面字体（中文用等宽字体会很难看） */
+.doc-content {
+  max-height: 420px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  background: #f8f9fa;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.content-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: #909399;
+  font-size: 13px;
+  background: #f8f9fa;
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
 }
 </style>
