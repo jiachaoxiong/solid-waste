@@ -8,6 +8,7 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.GlobalExceptionHandler;
 import com.solidwaste.common.util.RedisRateLimiter;
 import org.junit.jupiter.api.BeforeEach;
@@ -332,6 +333,43 @@ class AiControllerTest {
                     .andExpect(jsonPath("$.code").value(200));
 
             verify(knowledgeService, times(1)).deleteDocument(10L);
+        }
+
+        /**
+         * 测试：重建向量
+         * <p>
+         * 该接口是"文档显示已完成、检索却查不到"这一不一致的补救入口，
+         * 返回的是成功重建并<b>通过回读验证</b>的文档篇数，因此必须原样透出给前端。
+         */
+        @Test
+        @DisplayName("重建向量 - POST /api/admin/knowledge-base/{kbId}/rebuild-vectors")
+        void shouldRebuildVectors() throws Exception {
+            when(knowledgeService.rebuildVectors(1L)).thenReturn(3);
+
+            mockMvc.perform(post("/api/admin/knowledge-base/1/rebuild-vectors"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data").value(3));
+
+            verify(knowledgeService, times(1)).rebuildVectors(1L);
+        }
+
+        /**
+         * 测试：重建向量时知识库不存在
+         * <p>
+         * 业务异常走"HTTP 200 + 业务错误码"的统一约定，前端据此提示用户，
+         * 不能因为它是异常就变成 500。
+         */
+        @Test
+        @DisplayName("重建向量 - 知识库不存在时返回业务错误码")
+        void shouldReportBusinessErrorWhenRebuildTargetMissing() throws Exception {
+            when(knowledgeService.rebuildVectors(999L))
+                    .thenThrow(new BusinessException("知识库不存在"));
+
+            mockMvc.perform(post("/api/admin/knowledge-base/999/rebuild-vectors"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("知识库不存在"));
         }
     }
 }

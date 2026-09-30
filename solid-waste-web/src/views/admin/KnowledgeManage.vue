@@ -48,6 +48,7 @@
     <el-dialog v-model="uploadVisible" title="上传文档" width="500px">
       <p>知识库：<b>{{ currentKb?.name }}</b></p>
       <el-upload
+        ref="fileUploadRef"
         drag
         :action="''"
         :auto-upload="false"
@@ -58,12 +59,15 @@
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">拖拽文档到此处，或点击上传</div>
         <template #tip>
+          <!-- 文案必须与后端保持一致：上限取自 application.yml 的
+               spring.servlet.multipart.max-file-size（20MB），
+               类型取自 KnowledgeServiceImpl.ALLOWED_EXTENSIONS。三处改一处就要同步改。 -->
           <div class="el-upload__tip">支持 PDF、Word、TXT 格式，单文件不超过 20MB</div>
         </template>
       </el-upload>
       <template #footer>
         <el-button @click="uploadVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleUpload" :disabled="!uploadFile">上传</el-button>
+        <el-button type="primary" @click="handleUpload" :disabled="!uploadFile" :loading="uploading">上传</el-button>
       </template>
     </el-dialog>
 
@@ -72,10 +76,10 @@
       <el-table :data="docList" v-loading="docLoading" stripe>
         <el-table-column prop="filename" label="文件名" />
         <el-table-column prop="chunkCount" label="分段数" width="80" />
-        <el-table-column prop="status" label="状态" width="100">
+        <el-table-column prop="status" label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.status === 1 ? 'success' : row.status === 0 ? 'warning' : 'danger'" size="small">
-              {{ row.status === 1 ? '已完成' : row.status === 0 ? '处理中' : '失败' }}
+            <el-tag :type="statusMeta(row.status).type" size="small">
+              {{ statusMeta(row.status).text }}
             </el-tag>
           </template>
         </el-table-column>
@@ -86,6 +90,25 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <!--
+        重建向量：修复"文档显示已完成、检索却查不到"的不一致
+        （向量库重启丢数据 / 索引未生效）。因为解析后的全文已存在库中，
+        重建不需要重新上传文件，但会对每篇文档重新调用付费 Embedding 接口。
+      -->
+      <div class="rebuild-hint">
+        「向量未生效」表示文档文本已入库、但向量检索不到，可点下方按钮重建（无需重新上传文件）。
+        重建会重新调用向量化接口，文档较多时耗时较长。
+      </div>
+      <template #footer>
+        <el-button
+          type="warning"
+          :loading="rebuilding"
+          :disabled="docList.length === 0"
+          @click="handleRebuild"
+        >重建向量</el-button>
+        <el-button @click="docsVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -93,10 +116,23 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getKnowledgeBaseList, createKnowledgeBase, deleteKnowledgeBase, getDocumentList, uploadDocument, deleteDocument } from '../../api/ai'
+import { getKnowledgeBaseList, createKnowledgeBase, deleteKnowledgeBase, getDocumentList, uploadDocument, deleteDocument, rebuildVectors } from '../../api/ai'
 import PageHeader from '@/components/PageHeader.vue'
 import SkeletonTable from '@/components/SkeletonTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
+
+/**
+ * 单文件大小上限（MB）
+ * ★ 必须与后端 application.yml 的 spring.servlet.multipart.max-file-size 保持一致。
+ * 这里只是提前拦截、给出即时反馈；真正的边界在后端（前端校验可被绕过）。
+ */
+const MAX_UPLOAD_MB = 20
+
+/**
+ * 允许上传的扩展名
+ * ★ 必须与后端 KnowledgeServiceImpl.ALLOWED_EXTENSIONS 保持一致
+ */
+const ALLOWED_EXTENSIONS = ['pdf', 'doc', 'docx', 'txt']
 
 /** 知识库列表加载状态 */
 const loading = ref(false)
@@ -118,6 +154,12 @@ const docsVisible = ref(false)
 const docList = ref([])
 /** 文档列表加载状态 */
 const docLoading = ref(false)
+/** el-upload 组件引用：校验不通过时需要清空它内部的文件列表 */
+const fileUploadRef = ref(null)
+/** 上传中状态：上传是同步处理，可能耗时数十秒，必须有 loading 反馈 */
+const uploading = ref(false)
+/** 向量重建中状态 */
+const rebuilding = ref(false)
 
 onMounted(() => { loadKbList() })
 
@@ -161,17 +203,70 @@ function showUploadDialog(kb) {
   uploadVisible.value = true
 }
 
-/** 文件变更回调 */
+/**
+ * 文件变更回调 —— 在提交之前做一次本地校验
+ * <p>
+ * 为什么需要：后端在超过 multipart 上限时返回 413、类型不符时返回业务错误，
+ * 但那都要等文件上传完才知道；大文件白传一遍既慢又浪费带宽。
+ * 注意本地校验只是体验优化，不能替代后端校验（可被绕过）。
+ */
 function handleFileChange(file) {
-  uploadFile.value = file.raw
+  const raw = file?.raw
+  if (!raw) {
+    uploadFile.value = null
+    return
+  }
+  const name = raw.name || ''
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : ''
+  if (!ALLOWED_EXTENSIONS.includes(ext)) {
+    ElMessage.error('仅支持 PDF、Word(doc/docx)、TXT 格式的文件')
+    rejectFile()
+    return
+  }
+  if (raw.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    ElMessage.error(`文件超过 ${MAX_UPLOAD_MB}MB 上限，请压缩后重试`)
+    rejectFile()
+    return
+  }
+  uploadFile.value = raw
 }
 
-/** 上传文档 */
+/** 校验不通过时清空选择，避免"看起来选了文件但上传按钮无效"或误传上一个文件 */
+function rejectFile() {
+  uploadFile.value = null
+  fileUploadRef.value?.clearFiles()
+}
+
+/** 文档状态 → 标签样式与文案（状态码与后端 KnowledgeServiceImpl 的常量一一对应） */
+function statusMeta(status) {
+  switch (status) {
+    case 1: return { type: 'success', text: '已完成' }
+    case 0: return { type: 'warning', text: '处理中' }
+    case 3: return { type: 'danger', text: '向量未生效' }
+    case 2: return { type: 'danger', text: '解析失败' }
+    default: return { type: 'info', text: '未知' }
+  }
+}
+
+/**
+ * 上传文档
+ * <p>
+ * 后端是<b>同步</b>处理：接口返回时文档已经解析、向量化并回读验证完毕，
+ * 因此这里可以立即告知分段数，而不是含糊地说"正在处理中"
+ * （旧文案与实际行为不符：返回时其实早就处理完了）。
+ */
 async function handleUpload() {
   if (!uploadFile.value) return
-  await uploadDocument(currentKb.value.id, uploadFile.value)
-  ElMessage.success('文档上传成功，正在处理中...')
-  uploadVisible.value = false
+  uploading.value = true
+  try {
+    const res = await uploadDocument(currentKb.value.id, uploadFile.value)
+    const chunks = res.data?.chunkCount
+    ElMessage.success(chunks != null ? `文档处理完成，已生成 ${chunks} 个向量片段` : '文档处理完成')
+    uploadVisible.value = false
+    rejectFile()
+  } finally {
+    uploading.value = false
+  }
 }
 
 /** 查看知识库文档列表 */
@@ -193,9 +288,44 @@ async function handleDeleteDoc(docId) {
   ElMessage.success('文档已删除')
   showDocs(currentKb.value)
 }
+
+/**
+ * 重建当前知识库的全部向量
+ * <p>
+ * 用于修复"文档显示已完成、检索却查不到"（向量库重启丢数据、索引未生效）。
+ * 不需要重新上传文件 —— 解析后的全文已存在文档记录的 content 字段中。
+ */
+async function handleRebuild() {
+  await ElMessageBox.confirm(
+    '重建会重新调用向量化接口（产生费用），期间请勿关闭页面。确定继续？',
+    '重建向量',
+    { type: 'warning' }
+  )
+  rebuilding.value = true
+  try {
+    const res = await rebuildVectors(currentKb.value.id)
+    // 后端返回的是"成功重建并通过回读验证"的文档篇数
+    ElMessage.success(res.message || `向量重建完成，成功 ${res.data ?? 0} 篇文档`)
+    // 刷新列表，让"向量未生效"的文档状态变化可见（失败的那几篇仍是 3）
+    await showDocs(currentKb.value)
+  } finally {
+    rebuilding.value = false
+  }
+}
 </script>
 
 <style scoped>
 .knowledge-manage { width: 100%; }
 .card-header { display: flex; justify-content: space-between; align-items: center; }
+/* 重建向量的说明文字：放在文档列表下方，解释"向量未生效"该怎么办 */
+.rebuild-hint {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: #fdf6ec;
+  border: 1px solid #f5dab1;
+  border-radius: 4px;
+  color: #b88230;
+  font-size: 12px;
+  line-height: 1.6;
+}
 </style>

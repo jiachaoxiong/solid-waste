@@ -18,6 +18,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.document.DocumentTransformer;
+import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
@@ -78,6 +79,15 @@ class KnowledgeServiceImplTest {
         testKb.setDescription("固废相关法律法规");
         testKb.setWorkspaceId(0L);
         testKb.setStatus(1);
+
+        // 模拟 MyBatis-Plus 插入后回填自增主键（真实环境必然发生）。
+        // 几乎所有写入路径都依赖 doc.getId()：向量元数据的 doc_id、回读验证的过滤条件、
+        // 重建时的删除条件都由它拼出；缺了它过滤表达式会变成 "doc_id == null" 并抛解析异常。
+        // 用 lenient() 是因为部分用例（如校验失败路径）根本不会走到 insert。
+        lenient().doAnswer(invocation -> {
+            ((KnowledgeDocument) invocation.getArgument(0)).setId(99L);
+            return 1;
+        }).when(docMapper).insert(any(KnowledgeDocument.class));
     }
 
     @Nested
@@ -168,7 +178,7 @@ class KnowledgeServiceImplTest {
 
         /**
          * 测试：上传文档成功
-         * 验证完整的文档处理流程：解析→分段→加元数据→向量化→更新状态
+         * 验证完整的文档处理流程：解析→分段→加元数据→向量化→回读验证→更新状态
          */
         @Test
         @DisplayName("上传文档 - 完整处理流程成功")
@@ -190,6 +200,9 @@ class KnowledgeServiceImplTest {
             List<Document> chunks = Arrays.asList(doc1, doc2);
             when(textSplitter.apply(anyList())).thenReturn(chunks);
 
+            // ★ 关键打桩：写入后的"回读验证"必须能查到向量，否则状态会变成 3（向量未生效）
+            stubProbeHit();
+
             // 执行上传
             KnowledgeDocument result = knowledgeService.uploadDocument(1L, file);
 
@@ -205,6 +218,12 @@ class KnowledgeServiceImplTest {
 
             // 验证向量存储被调用
             verify(vectorStore, times(1)).add(chunks);
+
+            // 验证向量元数据三件套（kb_id/doc_id/filename）都已写入且 doc_id 是真实主键：
+            // 它们必须与 AiConfig 中注册的元数据字段同名，否则过滤与引用来源都会失效
+            assertThat(doc1.getMetadata()).containsEntry("kb_id", 1L)
+                    .containsEntry("doc_id", 99L)
+                    .containsEntry("filename", "固废法规.pdf");
 
             // 验证文档状态更新为已完成
             ArgumentCaptor<KnowledgeDocument> updateCaptor = ArgumentCaptor.forClass(KnowledgeDocument.class);
@@ -301,5 +320,220 @@ class KnowledgeServiceImplTest {
             // 仍执行文档记录删除
             verify(docMapper, times(1)).deleteById(999L);
         }
+    }
+
+    @Nested
+    @DisplayName("上传前置校验（服务端）")
+    class UploadValidation {
+
+        /**
+         * 测试：空文件被拒绝
+         * <p>
+         * 前端的 accept / 大小校验只是体验优化，可被绕过，因此服务端必须自己拒。
+         */
+        @Test
+        @DisplayName("空文件 - 直接拒绝且不产生文档记录")
+        void shouldRejectEmptyFile() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            MultipartFile empty = new MockMultipartFile("file", "空.pdf", "application/pdf", new byte[0]);
+
+            assertThatThrownBy(() -> knowledgeService.uploadDocument(1L, empty))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("请选择要上传的文件");
+
+            verify(docMapper, never()).insert(any(KnowledgeDocument.class));
+            verify(vectorStore, never()).add(anyList());
+        }
+
+        /**
+         * 测试：扩展名不在白名单内被拒绝
+         * <p>
+         * 修复前服务端完全不校验类型，Tika 能识别什么就收什么（等于"什么都收"）。
+         */
+        @Test
+        @DisplayName("可执行文件 - 扩展名不在白名单时拒绝")
+        void shouldRejectUnsupportedExtension() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            MultipartFile exe = new MockMultipartFile(
+                    "file", "payload.exe", "application/octet-stream", "MZ".getBytes());
+
+            assertThatThrownBy(() -> knowledgeService.uploadDocument(1L, exe))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("仅支持");
+
+            verify(docMapper, never()).insert(any(KnowledgeDocument.class));
+        }
+
+        /**
+         * 测试：文件名中的目录部分被剥离
+         * <p>
+         * 文件名会作为 Redis 的 tag 元数据写入，保留路径会让它带上 {@code \} / {@code /}，
+         * 将来一旦按文件名过滤就会拼出非法查询。
+         */
+        @Test
+        @DisplayName("带路径的文件名 - 只保留文件名本身")
+        void shouldStripPathFromFilename() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            MultipartFile file = new MockMultipartFile(
+                    "file", "C:\\Users\\someone\\固废法.txt", "text/plain", "内容".getBytes());
+            when(textSplitter.apply(anyList())).thenReturn(List.of(new Document("段落")));
+            stubProbeHit();
+
+            knowledgeService.uploadDocument(1L, file);
+
+            ArgumentCaptor<KnowledgeDocument> captor = ArgumentCaptor.forClass(KnowledgeDocument.class);
+            verify(docMapper).insert(captor.capture());
+            assertThat(captor.getValue().getFilename()).isEqualTo("固废法.txt");
+        }
+    }
+
+    @Nested
+    @DisplayName("向量回读验证")
+    class VectorVerification {
+
+        /**
+         * 测试：向量写进去了但索引查不到 → 状态必须记为 3，而不是"已完成"
+         * <p>
+         * <b>这是本次修复的核心断言</b>：实测事故中 MySQL 显示 9 篇文档"已完成、13 个分块"，
+         * 而向量库里只剩 1 条 —— 界面与事实背离且没有任何提示。
+         * 反事实：若去掉回读验证（只凭 add() 不抛异常就记成功），本用例会失败。
+         */
+        @Test
+        @DisplayName("回读查不到 - 状态记为 3（向量未生效）并抛出业务异常")
+        void shouldMarkVectorMissingWhenProbeReturnsEmpty() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            MultipartFile file = new MockMultipartFile("file", "a.txt", "text/plain", "内容".getBytes());
+            when(textSplitter.apply(anyList())).thenReturn(List.of(new Document("段落")));
+            // 模拟"写入返回成功、但按 doc_id 检索为空"（索引未生效的真实形态）
+            when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+
+            assertThatThrownBy(() -> knowledgeService.uploadDocument(1L, file))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("向量检索不到");
+
+            // 关键：失败状态必须落库（修复前带事务会把这条更新一起回滚，界面上什么都看不到）
+            ArgumentCaptor<KnowledgeDocument> captor = ArgumentCaptor.forClass(KnowledgeDocument.class);
+            verify(docMapper, times(1)).updateById(captor.capture());
+            assertThat(captor.getValue().getStatus()).isEqualTo(3);
+        }
+
+        /**
+         * 测试：分段/向量化阶段抛出的其他运行时异常同样要落库为 3
+         * <p>
+         * 否则记录会永久停在"处理中(0)"，管理员既看不出失败也拿不到线索。
+         */
+        @Test
+        @DisplayName("向量化链路异常 - 状态同样记为 3 而不是停在处理中")
+        void shouldMarkVectorMissingOnRuntimeFailure() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            MultipartFile file = new MockMultipartFile("file", "a.txt", "text/plain", "内容".getBytes());
+            // 分段器抛异常（可代表 Embedding 接口失败、Redis 不可达等同类问题）
+            when(textSplitter.apply(anyList())).thenThrow(new IllegalStateException("Redis 不可达"));
+
+            assertThatThrownBy(() -> knowledgeService.uploadDocument(1L, file))
+                    .isInstanceOf(IllegalStateException.class);
+
+            ArgumentCaptor<KnowledgeDocument> captor = ArgumentCaptor.forClass(KnowledgeDocument.class);
+            verify(docMapper, times(1)).updateById(captor.capture());
+            assertThat(captor.getValue().getStatus()).isEqualTo(3);
+        }
+    }
+
+    @Nested
+    @DisplayName("向量重建 rebuildVectors()")
+    class RebuildVectors {
+
+        /**
+         * 测试：重建只处理留存了全文的文档，并在写入前清掉旧向量（幂等）
+         */
+        @Test
+        @DisplayName("重建 - 逐篇重放写入并返回成功篇数")
+        void shouldRebuildAllDocuments() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            KnowledgeDocument withContent = docWith(11L, "固废法全文");
+            KnowledgeDocument withoutContent = docWith(12L, null);
+            when(docMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(withContent, withoutContent));
+            when(textSplitter.apply(anyList())).thenReturn(List.of(new Document("段落")));
+            stubProbeHit();
+
+            int rebuilt = knowledgeService.rebuildVectors(1L);
+
+            // 只有留了全文的那篇能重建；没有全文的必须跳过而不是记成失败
+            assertThat(rebuilt).isEqualTo(1);
+            // 幂等前提：重建前按 doc_id + kb_id 清掉旧向量，避免重复召回
+            verify(vectorStore, times(1)).delete("doc_id == 11 && kb_id == 1");
+            verify(vectorStore, times(1)).add(anyList());
+            assertThat(withContent.getStatus()).isEqualTo(1);
+            assertThat(withoutContent.getStatus()).isNull();  // 无全文的文档状态不动
+            verify(docMapper, times(1)).updateById(any(KnowledgeDocument.class));
+        }
+
+        /**
+         * 测试：单篇失败不中断整体，失败篇记为 3、成功篇记为 1
+         */
+        @Test
+        @DisplayName("重建 - 单篇失败不影响其他文档")
+        void shouldContinueWhenOneDocumentFails() {
+            when(kbMapper.selectById(1L)).thenReturn(testKb);
+            KnowledgeDocument bad = docWith(11L, "坏文档");
+            KnowledgeDocument good = docWith(12L, "好文档");
+            when(docMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(bad, good));
+            when(textSplitter.apply(anyList())).thenReturn(List.of(new Document("段落")));
+            // 第一次回读为空（失败），第二次命中（成功）
+            when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                    .thenReturn(List.of())
+                    .thenReturn(List.of(new Document("命中")));
+
+            int rebuilt = knowledgeService.rebuildVectors(1L);
+
+            assertThat(rebuilt).isEqualTo(1);
+            assertThat(bad.getStatus()).isEqualTo(3);
+            assertThat(good.getStatus()).isEqualTo(1);
+        }
+
+        /**
+         * 测试：知识库不存在时直接抛异常，不触碰向量库
+         */
+        @Test
+        @DisplayName("重建 - 知识库不存在时抛异常且无副作用")
+        void shouldThrowWhenKbMissing() {
+            when(kbMapper.selectById(999L)).thenReturn(null);
+
+            assertThatThrownBy(() -> knowledgeService.rebuildVectors(999L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("知识库不存在");
+
+            verify(vectorStore, never()).delete(anyString());
+            verify(docMapper, never()).selectList(any(LambdaQueryWrapper.class));
+        }
+    }
+
+    // ==================== 辅助方法 ====================
+
+    /**
+     * 打桩：向量回读验证能查到该文档的向量
+     * <p>
+     * 成功路径的必需前提 —— 不打桩时 Mockito 对 List 返回值默认给空列表，
+     * 会被判定为"索引未生效"而记录状态 3。
+     */
+    private void stubProbeHit() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                .thenReturn(List.of(new Document("命中片段")));
+    }
+
+    /**
+     * 构造一条已有记录形态的文档（含主键与全文）
+     *
+     * @param id      文档ID
+     * @param content 解析后的全文，null 表示未留存全文
+     */
+    private KnowledgeDocument docWith(Long id, String content) {
+        KnowledgeDocument doc = new KnowledgeDocument();
+        doc.setId(id);
+        doc.setKbId(1L);
+        doc.setFilename("doc-" + id + ".txt");
+        doc.setContent(content);
+        return doc;
     }
 }

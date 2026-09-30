@@ -296,10 +296,14 @@ public class AiController {
      * <p>
      * 支持 PDF/Word/TXT 等格式，上传后自动完成解析、分段、向量化、存储。
      * <p>
-     * 注意：这是<b>同步</b>接口，处理耗时可观（Tika 解析 + 多次 Embedding 调用），
-     * 大文件容易触发网关/前端超时；接口没有进度查询，超时并不代表服务端已停止处理。
+     * 注意：这是<b>同步</b>接口，处理耗时可观（Tika 解析 + 多次 Embedding 调用 +
+     * 1 次回读验证），大文件容易触发网关/前端超时；接口没有进度查询，
+     * 超时并不代表服务端已停止处理。
      * <p>
-     * 注意：不校验文件类型与大小，重复上传同一文件会产生重复向量（检索时同一内容可能被召回多次）。
+     * 注意：服务端会校验扩展名白名单（pdf/doc/docx/txt）与非空文件；
+     * 大小上限由 {@code spring.servlet.multipart.max-file-size}（20MB）在进入控制器前拦截，
+     * 超限返回 <b>413</b> 并附带真实上限。重复上传同一文件仍会产生重复向量
+     * （此时可删除多出来的文档记录）。
      *
      * @param kbId 目标知识库ID
      *             <p>
@@ -307,21 +311,55 @@ public class AiController {
      * @param file 上传的文件（MultipartFile）
      *             <p>
      *             表单字段名固定为 {@code file}；缺失时 Spring MVC 在进入方法前返回 400。
-     *             文件内容由 Tika 嗅探，扩展名不参与判断。
+     *             文件内容由 Tika 嗅探，但服务层会先按<b>扩展名</b>做白名单校验。
      * @return 文档实体（包含处理状态）
      *         <p>
-     *         成功时为状态 1（已完成）的文档，含分段数；处理失败不返回该对象而是抛异常，
-     *         因此前端拿到 200 就说明向量已写入（数据库是否留痕见 Service 层说明）
+     *         成功时为状态 1（已完成，且向量已通过回读验证）的文档，含分段数；
+     *         失败时不返回该对象而是抛异常，且失败原因（2 解析失败 / 3 向量未生效）
+     *         会持久化在文档列表中，便于管理员据此决定"重新上传"还是"重建向量"
      * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
-     * @throws com.solidwaste.common.BusinessException 知识库不存在或读取上传流失败时抛出
+     * @throws com.solidwaste.common.BusinessException 知识库不存在、文件为空、
+     *         扩展名不受支持、解析失败或向量未生效时抛出
      *         <p>
-     *         对应 HTTP 200 + 业务错误码；文件损坏等解析类错误则由底层抛运行时异常（5xx）
+     *         对应 HTTP 200 + 业务错误码；文件超过 multipart 上限则由全局异常处理器返回 413
      */
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/admin/knowledge-base/{kbId}/document")
     public Result<KnowledgeDocument> uploadDocument(@PathVariable Long kbId,
                                                      @RequestParam("file") MultipartFile file) {
         return Result.ok(knowledgeService.uploadDocument(kbId, file));
+    }
+
+    /**
+     * 重建知识库下全部文档的向量（管理员接口）
+     * <p>
+     * 用于修复「MySQL 里文档显示已完成、但检索不到内容」的不一致
+     * （向量库重启丢数据、索引被重建、写入时索引未生效等）。
+     * 实现按文档重放"分段 → 写向量 → 回读验证"，<b>不需要重新上传文件</b>，
+     * 因为解析后的全文已存在文档记录的 {@code content} 字段中。
+     * <p>
+     * <b>这是一个会产生真实费用的接口</b>：每篇文档都会重新调用 Embedding
+     * （分段数 + 1 次/篇）。逐篇失败不会中断整体，失败文档的状态记为 3，
+     * 因此返回值与文档列表里的状态共同构成执行报告。
+     * <p>
+     * 注意：本接口<b>同步执行</b>且耗时与文档量成正比，文档较多时前端可能超时；
+     * 超时并不代表服务端已停止，可稍后刷新文档列表查看状态变化。
+     *
+     * @param kbId 知识库ID
+     *             <p>
+     *             来自 URL 路径变量，应为正整数且必须已存在，否则抛业务异常
+     * @return 成功重建并通过回读验证的文档篇数
+     *         <p>
+     *         返回 0 表示没有可重建的文档（知识库为空或文档未留存全文），
+     *         <b>不是执行失败</b>；知识库不存在时抛业务异常而不是返回 0
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
+     * @throws com.solidwaste.common.BusinessException 知识库不存在时抛出
+     */
+    @PreAuthorize("hasRole('ADMIN')")
+    @PostMapping("/admin/knowledge-base/{kbId}/rebuild-vectors")
+    public Result<Integer> rebuildVectors(@PathVariable Long kbId) {
+        int rebuilt = knowledgeService.rebuildVectors(kbId);
+        return Result.ok("向量重建完成，成功 " + rebuilt + " 篇文档", rebuilt);
     }
 
     /**

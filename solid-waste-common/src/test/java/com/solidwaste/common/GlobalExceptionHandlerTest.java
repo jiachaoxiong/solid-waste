@@ -9,6 +9,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.lang.reflect.Method;
@@ -110,5 +111,32 @@ class GlobalExceptionHandlerTest {
 
         assertThat(result.getCode()).isEqualTo(500);
         assertThat(result.getMessage()).doesNotContain("内部堆栈细节");
+    }
+
+    /**
+     * 回归背景：知识库上传接口此前没有任何 multipart 上限配置，实际生效的是
+     * Spring Boot 默认的 1MB，而前端提示"不超过 20MB"；超限又落到兜底处理器，
+     * 用户看到的是「服务器内部错误」，完全指不出"文件太大"。
+     */
+    @Test
+    @DisplayName("上传文件超限 → 413，且提示中包含真实上限")
+    void shouldReturn413OnUploadTooLarge() {
+        Result<Void> result = handler.handleMaxUploadSizeExceeded(
+                new MaxUploadSizeExceededException(20 * 1024 * 1024));
+
+        assertThat(result.getCode()).isEqualTo(413);
+        assertThat(result.getMessage()).contains("文件过大").contains("20MB");
+    }
+
+    /**
+     * 上限未知（Spring 无法确定时传 -1）不能拼出"上限 0MB"这种荒谬提示。
+     */
+    @Test
+    @DisplayName("上传超限但上限未知 → 413，且不出现错误的上限数字")
+    void shouldReturn413WithoutMisleadingLimit() {
+        Result<Void> result = handler.handleMaxUploadSizeExceeded(new MaxUploadSizeExceededException(-1));
+
+        assertThat(result.getCode()).isEqualTo(413);
+        assertThat(result.getMessage()).doesNotContain("MB");
     }
 }

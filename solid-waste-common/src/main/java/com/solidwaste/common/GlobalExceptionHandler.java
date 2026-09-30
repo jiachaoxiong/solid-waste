@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -26,6 +27,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *   <li>{@link HttpRequestMethodNotSupportedException} —— 请求方法不支持，405</li>
  *   <li>{@link NoResourceFoundException} —— 接口/资源不存在，404</li>
  *   <li>{@link AccessDeniedException} —— 方法级权限不足（@PreAuthorize 拒绝），403</li>
+ *   <li>{@link MaxUploadSizeExceededException} —— 上传文件超过 multipart 上限，413</li>
  *   <li>{@link Exception} —— 未预期的系统异常，返回 500 状态码，记录错误日志</li>
  * </ul>
  * <p>
@@ -218,6 +220,30 @@ public class GlobalExceptionHandler {
     public Result<Void> handleRateLimitExceeded(RateLimitExceededException e) {
         log.warn("触发限流: {}", e.getMessage());
         return Result.fail(429, e.getMessage());
+    }
+
+    /**
+     * 处理上传文件超限 —— 返回 413，并告知真实上限
+     * <p>
+     * <b>为什么需要它</b>：没有这个处理器时，上传超限会落到兜底的
+     * {@link #handleException(Exception)} 分支，用户看到的是「服务器内部错误」，
+     * 完全指不出"文件太大"这一原因（实测：前端提示 20MB、Spring 默认 1MB，
+     * 于是几乎任何真实 PDF 都会撞上这个 500）。
+     * <p>
+     * <b>上限取自异常本身</b>（{@code getMaxUploadSize()}）而不是写死文案：
+     * 上限由 {@code spring.servlet.multipart.max-file-size} 决定，写死数字会在改配置后失真。
+     *
+     * @param e 上传超限异常，携带本次生效的字节上限（无法确定时为 -1）
+     * @return 413 响应
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+    public Result<Void> handleMaxUploadSizeExceeded(MaxUploadSizeExceededException e) {
+        long maxBytes = e.getMaxUploadSize();
+        String limit = maxBytes > 0 ? "，单文件上限 " + (maxBytes / (1024 * 1024)) + "MB" : "";
+        // 只记数值不记文件名：超限请求可能来自匿名入口，日志不宜引入用户可控内容
+        log.warn("上传文件超过大小上限: maxUploadSize={}", maxBytes);
+        return Result.fail(413, "文件过大，上传失败" + limit);
     }
 
     /**

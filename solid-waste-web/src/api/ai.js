@@ -33,7 +33,21 @@ export function uploadDocument(kbId, file) {
   const formData = new FormData()
   formData.append('file', file)
   return request.post(`/admin/knowledge-base/${kbId}/document`, formData, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
+    // 上传是同步处理：Tika 解析 + 多次 Embedding + 1 次回读验证，
+    // 全局 15s 超时对稍大的文档不够用（超时后前端报错，但服务端其实还在跑并已产生费用）
+    timeout: 120000
+  })
+}
+
+/**
+ * 重建知识库下全部文档的向量
+ * 用于修复"文档显示已完成、但检索不到内容"（向量库重启丢数据/索引未生效）
+ */
+export function rebuildVectors(kbId) {
+  // 耗时与文档量成正比，必须单独放宽超时，不能用全局的 15s
+  return request.post(`/admin/knowledge-base/${kbId}/rebuild-vectors`, null, {
+    timeout: 300000
   })
 }
 

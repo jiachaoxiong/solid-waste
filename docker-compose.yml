@@ -12,12 +12,22 @@
 #   端口使用 6380（而非默认 6379），与同机其他项目（qcg-*、hospital-* 等）完全隔离。
 #   绝不要为了本项目的依赖去启动或复用其他项目的容器。
 #
-# 关于向量库：
+# 关于向量库（Redis Stack，16379）：
 #   Spring AI 的 Redis 向量存储需要 RediSearch 模块，普通 redis 镜像不支持，
-#   必须使用 redis/redis-stack-server（本项目约定端口 16379）。
-#   若机器上已有名为 redis-stack 的容器在 16379 运行，直接复用它即可，
-#   不要在本文件里重复定义同名服务；如需改由 compose 统一管理，
-#   请先 `docker rm -f redis-stack`，再取消下面 redis-stack 服务的注释。
+#   因此用 redis/redis-stack-server。
+#
+#   ★ 必须持久化：2026-09-26 实测事故 —— 向量库此前是手工启动的临时实例
+#   （appendonly=no、config_file 为空、只靠默认 RDB 快照，dir=/data 无人挂载），
+#   表现为"MySQL 里 9 篇文档都显示已完成、共 13 个分块，而 Redis 里只剩 1 个向量 key"，
+#   且 45 次问答中只有 4 次真的检索到了内容。向量丢了没有任何提示，
+#   界面依然显示"已完成"—— 这是本项目最隐蔽的一类数据不一致。
+#   本服务因此显式开启 AOF（--appendonly yes）并挂具名卷，重启不再丢向量。
+#
+#   ⚠️ 若 16379 已被占用（例如你在 WSL 里手工起过 redis-stack，或存在名为
+#   redis-stack 的容器），必须先停掉它，否则本服务会因端口冲突启动失败：
+#       wsl --list --running ; wsl -d <发行版> -- sudo pkill redis-server
+#       （或） docker rm -f redis-stack
+#   停掉之后再用 `docker compose up -d redis-stack` 接管。
 
 name: solid-waste
 
@@ -47,23 +57,47 @@ services:
     networks:
       - solid-waste-net
 
-  # ── 以下为可选的向量库服务，默认不启用（避免与已有 redis-stack 容器同名冲突）──
-  # redis-stack:
-  #   image: redis/redis-stack-server:latest
-  #   container_name: solid-waste-redis-stack
-  #   restart: unless-stopped
-  #   ports:
-  #     - "16379:6379"
-  #   volumes:
-  #     - redis-stack-data:/data
-  #   networks:
-  #     - solid-waste-net
+  # ── 向量库（AI 知识库检索必需）──
+  # 默认未随 `docker compose up -d` 之外的任何东西启动；只启动 redis 时它不会起来，
+  # 需要向量检索时执行：docker compose up -d redis-stack
+  redis-stack:
+    image: redis/redis-stack-server:latest
+    container_name: solid-waste-redis-stack
+    restart: unless-stopped
+    ports:
+      # 宿主机 16379 -> 容器 6379，与业务 Redis（6380）严格分开：
+      # 两者不是同一个实例，业务缓存走 Lettuce，向量库走 Jedis
+      - "16379:6379"
+    command:
+      # ★ AOF 是本服务最重要的配置：没有它，容器重建 / 重启就可能丢掉全部向量，
+      #   而 MySQL 中的文档仍显示"已完成"，故障不会以任何显式错误暴露出来。
+      - redis-stack-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      # 保留 RDB 作为 AOF 之外的二次保险
+      - --save
+      - "60"
+      - "1"
+    volumes:
+      # 具名卷：容器被删除重建后向量仍在（前提是使用 down 而不是 down -v）
+      - redis-stack-data:/data
+    healthcheck:
+      # 容器内 redis-cli 自带；PING 通不代表索引可用，但足以判断进程是否就绪
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - solid-waste-net
 
 volumes:
   redis-data:
     name: solid-waste-redis-data
-  # redis-stack-data:
-  #   name: solid-waste-redis-stack-data
+  redis-stack-data:
+    name: solid-waste-redis-stack-data
 
 networks:
   solid-waste-net:

@@ -19,6 +19,12 @@ import java.util.List;
  *       {@code t_knowledge_document}），检索数据在 Redis Stack 向量库。
  *       数据库操作有事务、向量库操作<b>没有事务</b>，因此删除顺序被刻意设计为
  *       「先删向量、再删记录」—— 宁可留下无用的记录，也不留下检索得到的孤儿向量。</li>
+ *   <li><b>写入必须回读验证</b>：向量写入后要按 {@code doc_id} 立刻检索一次，
+ *       确认索引真的认了这条数据，验证通过才记为"已完成"。
+ *       仅凭 {@code add()} 不抛异常就记成功是不够的 —— 索引 schema 不匹配、
+ *       索引被重建等情况都会让写入静默失效（实测曾出现"9 篇文档全部显示已完成，
+ *       向量库实际只剩 1 条"）。发现不一致时的补救入口是
+ *       {@link #rebuildVectors(Long)}。</li>
  *   <li><b>向量元数据契约</b>：上传时必须为每个文本块写入 {@code kb_id} / {@code doc_id} /
  *       {@code filename} 三个元数据字段，删除时依赖 {@code kb_id} / {@code doc_id} 过滤。
  *       这三个字段的注册与类型定义在 {@code com.solidwaste.ai.config.AiConfig#vectorStore}，
@@ -93,18 +99,44 @@ public interface KnowledgeService {
      *             取值范围：正整数，且必须已存在；不存在时抛 {@code BusinessException}。
      * @param file 上传的文件（支持 PDF/Word/TXT/HTML 等格式）
      *             <p>
-     *             不可为 null；格式由 Apache Tika 自行嗅探，<b>不做扩展名白名单与大小限制</b>，
-     *             上传与处理受限于容器内存与请求体上限。
+     *             不可为 null；格式由 Apache Tika 自行嗅探，但服务层<b>会校验</b>
+     *             扩展名白名单（pdf/doc/docx/txt）与非空，文件大小上限由
+     *             {@code spring.servlet.multipart.max-file-size} 在进入服务层之前拦截。
      * @return 处理完成的文档实体
      *         <p>
      *         含回填的主键、解析文本、分段数与状态；<b>处理失败时不会返回该对象</b>而是抛异常。
-     * @throws BusinessException 当知识库不存在或文档处理失败时抛出
+     * @throws BusinessException 知识库不存在、文件为空、扩展名不支持、读取或解析失败、
+     *         以及向量写入后回读不到时抛出
      *         <p>
-     *         处理失败分支会先把状态记为失败(2)，但因为随后抛出的是运行时异常，
-     *         外层事务会整体回滚，<b>该状态往往不会被真正持久化</b>，
-     *         前端看到的是一条错误提示而不是"失败状态的文档"，排查时不要依赖列表里的失败记录。
+     *         实现刻意<b>不加事务</b>，因此失败原因会以状态持久化在数据库中
+     *         （2 = 解析失败，3 = 向量未生效），管理端在文档列表里能看到，
+     *         而不是只收到一句通用错误。
      */
     KnowledgeDocument uploadDocument(Long kbId, MultipartFile file);
+
+    /**
+     * 重建知识库下全部文档的向量
+     * <p>
+     * 用于修复「MySQL 有记录、向量库没有数据」的不一致（向量库重启丢数据、
+     * 索引被重建、写入时索引未生效等）。做法是按文档重放
+     * 「分段 → 打元数据 → 写入 → 回读验证」，<b>不需要重新上传原始文件</b>，
+     * 因为解析后的全文已存在 {@code t_knowledge_document.content}。
+     * <p>
+     * 幂等：每篇文档写入前先按 {@code doc_id + kb_id} 删除旧向量，重复执行不会产生重复向量。
+     * <p>
+     * 成本：会对每篇文档重新调用 Embedding 接口（付费），
+     * 单篇调用次数 = 分段数 + 1（回读验证），因此不要在页面上频繁点击。
+     *
+     * @param kbId 知识库ID
+     *             <p>
+     *             取值范围：正整数且必须已存在，否则抛 {@code BusinessException}。
+     * @return 成功重建并通过回读验证的文档篇数
+     *         <p>
+     *         取值范围 {@code 0..n}；返回 0 表示没有可重建的文档（空知识库或全部缺全文），
+     *         <b>不代表执行失败</b>。逐篇失败不会中断整体，失败文档的状态会被记为 3。
+     * @throws BusinessException 知识库不存在时抛出
+     */
+    int rebuildVectors(Long kbId);
 
     /**
      * 知识库下的文档列表
