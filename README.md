@@ -17,7 +17,7 @@
 | **处置企业** | 工作台、企业信息维护、再生产品管理、固废市场接单、提交处置方案（含申报运输里程）、处置订单与进度、运输路线 |
 | **平台管理员** | 数据大屏（5 个真实统计接口）、企业入驻审核、固废分类管理、AI 知识库管理 |
 | **公开门户** | 平台首页与数据概览、固废列表/详情（无需登录） |
-| **AI 能力** | 基于 Redis Stack 向量库的知识库问答，回答附带引用来源 |
+| **AI 能力** | 知识库问答（Redis Stack 向量库 + 引用来源）+ **平台数据问答**（function calling 调用统计接口）；向量写入后回读验证，支持一键「重建向量」 |
 
 ## 二、技术栈
 
@@ -43,7 +43,7 @@ solid-waste/
 ├── solid-waste-disposal    处置业务：处置方案、订单流转、状态机
 ├── solid-waste-transport   运输路线：距离/耗时/成本估算、路线缓存
 ├── solid-waste-statistics  数据统计：平台概览、地区/分类/趋势/排行、大屏接口
-├── solid-waste-ai          AI 能力：知识库、文档向量化、RAG 问答
+├── solid-waste-ai          AI 能力：知识库、文档向量化、RAG 问答、AI 工具 SPI（function calling）
 ├── solid-waste-server      启动模块：配置、Flyway 迁移脚本、可执行 fat jar
 └── solid-waste-web         前端 SPA（Vite，开发端口 3000）
 ```
@@ -70,7 +70,7 @@ solid-waste/
 | MySQL | 5.7 | 开发环境实测版本 |
 | Redis | 7.x | 端口 **6380**（可用 `docker compose up -d` 起） |
 | Node.js / pnpm | 18+ / 8+ | 仅前端需要 |
-| Redis Stack | 可选 | 仅 AI 向量检索需要（端口 16379） |
+| Redis Stack | **AI 检索必需** | 向量库（端口 16379）；**必须开启持久化**，否则重启丢向量且不报错，见 `docker-compose.yml` |
 
 ### 1. 创建数据库
 
@@ -146,10 +146,10 @@ pnpm dev          # http://localhost:3000，/api 已代理到 8080
 ## 五、测试
 
 ```bash
-# 后端：258 个用例（JUnit 5 + Mockito + AssertJ）
+# 后端：282 个用例（JUnit 5 + Mockito + AssertJ）
 ./mvnw test
 
-# 前端：136 个用例（Vitest + @vue/test-utils）
+# 前端：141 个用例（Vitest + @vue/test-utils）
 cd solid-waste-web && pnpm test
 ```
 
@@ -196,6 +196,16 @@ cd solid-waste-web && pnpm test
 5. **JWT 无吊销与刷新机制**，签发后只能等过期。
 6. **公开接口尚未脱敏**：企业联系电话等字段目前原样返回。
 7. 部分图表在大屏上会显得稀疏——这是**真实数据量**的反映，而非渲染问题。
+8. **AI 只答"平台级聚合数据"**：`/api/public/ai/chat` 是匿名接口，因此 function calling 只暴露
+   概览/区域/分类/城市/趋势这五个只读工具，**刻意不暴露企业排名、更不暴露任何"我的"数据**
+   （匿名调用方没有身份，"我的订单"这类语义必然串号）。
+9. **向量库必须持久化**：向量丢失不会报错——MySQL 里的文档仍显示"已完成"。
+   系统在写入后会**回读验证**（查不到记 `status=3 向量未生效`），并可在管理端一键「重建向量」；
+   但仍**没有周期性对账**，重建需要手工触发（见 `docker-compose.yml` 中 redis-stack 的 `--appendonly yes`）。
+10. **AI 无多轮记忆、无流式输出**：每一轮提问都是独立的一次 RAG，"那它呢？"这类指代性问题无法理解；
+    回答一次性返回，首字节等待明显。LLM 调用也没有显式超时/重试。
+11. **知识库文档的向量化是同步的**：上传接口会等 Tika 解析 + 多次 Embedding + 回读验证全部完成
+    （前端对上传/重建单独放宽了超时），文档较多时建议一次少传几篇。
 
 ## 九、免责声明
 

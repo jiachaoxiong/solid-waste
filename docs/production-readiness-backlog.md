@@ -493,3 +493,57 @@
 | 「加了 processor / 注解就等于生效」 | ⚠️ 与 jar 那条同源：声明与生效之间隔着绑定规则，必须实测。 |
 
 > 教训：`spring-boot-maven-plugin`「已声明」≠「已生效」；涉及构建产物必须实际执行 `mvn package` 并检查产物，不能凭 POM 推断。
+
+---
+
+# AI 板块专项修复（2026-09-30）
+
+对 AI 板块做了一次完整审计后发现的问题，按 A–E 五项修复。**先记录修复前的实测现场**，
+因为其中几项只有对着真实数据才看得出来。
+
+## 一、修复前的实测现场（全部来自本机真实库，非推断）
+
+| 观测项 | 事实 |
+| --- | --- |
+| `t_knowledge_document` | **9 篇文档、`chunk_count` 合计 13，且全部 `status=1`（已完成）** |
+| Redis Stack 向量库 | `db0:keys=1`、`FT.INFO num_docs=1`、`num_records=18`（17 条已删除记录未回收） |
+| 唯一存活的向量 | `{"kb_id":1,"filename":"kb_doc.txt","embedding":[...]}` |
+| `t_ai_conversation` | **45 条对话，只有 4 条带 `sources`，且引用文件名全部是 `kb_doc.txt`** |
+| 向量库持久化 | `appendonly=no`、`config_file` 为空、`dir=/data`、`uptime_in_seconds=53`、跑在 WSL2 里（Docker 服务当时是 Stopped） |
+| 上传上限 | 全项目无 `spring.servlet.multipart.*` 配置 → 实际生效的是 Spring Boot 默认 **1MB**（从 `spring-boot-autoconfigure-3.5.16.jar` 的 `spring-configuration-metadata.json` 读出 `max-file-size=1MB` / `max-request-size=10MB`），而界面提示"不超过 20MB" |
+| 模型名 | `application.yml` = `deepseek-flash`，`ChatServiceImpl` 硬编码 `deepseek-v4-flash`，45 条记录**全部**是后者；`ChatServiceImplTest` 还断言了这个旧值 |
+| 检索阈值 | `SearchRequest` 未设 `similarityThreshold` → 取 Spring AI 默认的 `SIMILARITY_THRESHOLD_ACCEPT_ALL`（**0.0，全部接受**） |
+| 知识库脏数据 | `kb 1` 与 `kb 2` **同名**；`doc 5/6`、`doc 8/9` 同名同内容；`kb 3` 名为 `Redis Stack Test KB`，文档是 `test_cn.txt`/`gangzha.txt` 等测试文件 |
+| 前端渲染 | `AiChatWidget.vue` 用 `v-html="formatMsg(msg.content)"`，而 `formatMsg` **只把 `\n` 换成 `<br/>`、不做任何转义** |
+
+> 三条数据的相互印证是本次审计最有力的证据：**"向量库只剩 1 条 `kb_doc.txt`"** 与
+> **"45 次问答里只有 4 次带引用来源、且全部指向 `kb_doc.txt`"** 完全吻合 ——
+> 说明其余 8 篇文档在界面上显示"已完成"，实际上从来检索不到，而且没有任何地方会提示这件事。
+
+## 二、修复内容与验证
+
+| 项 | 问题 | 修复 | 验证 |
+| --- | --- | --- | --- |
+| **A1** | 上传上限实际 1MB ≠ 提示 20MB，超限报 500「服务器内部错误」 | `application.yml` 显式配置 `servlet.multipart.max-file-size: 20MB` / `max-request-size: 25MB`；新增 `MaxUploadSizeExceededException` 处理器返回 **413**，提示中的上限取自异常本身（`getMaxUploadSize()`）而非写死文案；`server.tomcat.max-swallow-size: -1` 保证超限时 Tomcat 不中断连接、能把 413 送回客户端 | `GlobalExceptionHandlerTest` 新增 2 例：413 + 提示含真实上限；上限未知（-1）时不出现"0MB"这种误导文案 |
+| **A2** | 向量库无可靠持久化，重启即丢数据（实测只剩 1 条） | `docker-compose.yml` 启用 `redis-stack` 服务：显式 `--appendonly yes --appendfsync everysec`、挂具名卷 `solid-waste-redis-stack-data`、加健康检查；并写明"16379 被 WSL 里的实例占用时须先停掉它" | ⚠️ **仅静态核对**：本机 Docker 服务处于 Stopped、且 16379 已被 WSL 里的实例占用，**未实机执行 `docker compose up`** |
+| **A3** | 「数据库说成功、向量库其实没有」，且无任何对账或补救手段 | ① 上传/重建后**按 `doc_id` 回读验证**，查不到就记 `status=3`（向量未生效）并抛业务异常；② 新增 `POST /api/admin/knowledge-base/{kbId}/rebuild-vectors`，按文档重放"分段→写入→回读"，**无需重新上传文件**（全文已在 `content` 中），重建前先按 `doc_id+kb_id` 清旧向量以保证幂等；③ 上传流程**去掉 `@Transactional`**，让失败状态能真正落库（原来会被事务回滚，界面上看不到任何失败原因） | `KnowledgeServiceImplTest` 新增 8 例：回读查不到→状态 3、向量化链路异常→状态 3（而不是停在"处理中"）、重建逐篇重放、重建单篇失败不影响其他、无全文文档跳过、知识库不存在无副作用；`AiControllerTest` 新增 2 例覆盖新接口。**反事实**：去掉回读验证后 `shouldMarkVectorMissingWhenProbeReturnsEmpty` 失败 |
+| **B** | 落库的模型名是硬编码旧名，与配置漂移（45 条记录全部失真） | `ChatServiceImpl` 注入 `ChatModel`，用 `getDefaultOptions().getModel()` 读取真实配置的模型名；取不到时记 `unknown`（**不伪装成某个具体模型**）；同步订正 `AiConversation.model` 的注释 | `ChatServiceImplTest` 改为断言"配置里那个模型名被原样落库"（测试值刻意取真实环境不可能出现的字符串），并新增"模型名缺失→unknown 且不影响回答返回"。**反事实**：改回硬编码后该用例失败 |
+| **C1** | 模型输出经 `v-html` 渲染 = 持久化 XSS 通道（知识库文档可诱导模型复述 HTML，而组件是全站匿名可用的） | 模板改为 `{{ msg.content }}` 纯文本插值，换行交给 CSS `white-space: pre-wrap`；删除 `formatMsg`；顺带修掉 `useChatStore.js` 里那份未使用的重复实现并注明"第二份实现"风险 | 新增 `AiChatWidget.test.js`（5 例）：注入的 `<img onerror>` **不得产生 DOM 节点**、原文仍可见、换行保留、命中/未命中知识库的提示区分、本地兜底文案不得被标成"基于通用知识"。**反事实**：改回 `v-html` 后 `find('img')` 断言失败 |
+| **C2** | 检索无相似度下限（默认"全部接受"），无关问题也会被塞 3 个片段，等于鼓励模型拿无关材料作答 | `topK` 与 `similarityThreshold` 改为配置项 `rag.top-k`（默认 3）/ `rag.similarity-threshold`（默认 0.5）；系统提示词增加"检索为空或内容无关时必须先声明知识库没有找到相关内容、不得编造条款/标准编号/数据" | 新增 `AiConfigTest`：不 mock `ChatClient`，走真实 advisor 链路拦截向量库收到的 `SearchRequest`，断言 `topK`/`similarityThreshold`/`query` 三项都来自配置（取值刻意用 4 / 0.42，避免与默认值巧合相等）。**反事实**：删掉 `.similarityThreshold(...)` 后该用例失败 |
+| **D** | 服务端不校验上传文件类型；知识库存在同名库/重复文档/测试数据 | ① `KnowledgeServiceImpl` 新增扩展名白名单（pdf/doc/docx/txt）、非空校验、文件名清洗（剥离目录、截断到列宽、空值兜底）——大小上限交由 multipart 层统一拦截，避免同一个数字两处维护；② 前端 `KnowledgeManage.vue` 增加提交前的类型/大小校验 + 上传 loading + 状态码 3 的展示 + "重建向量"按钮；③ **数据清理**：逻辑删除同名库 `kb 2`、测试库 `kb 3` 及其文档、重复文档 `doc 6/9`；并把向量实际已丢失的 `doc 5/8` 状态改为 3 | 测试见 A3 的 `UploadValidation` 3 例（空文件、非法扩展名、带路径的文件名）；数据清理前已用 `mysqldump` 备份到 `db-backup/`（已加入 `.gitignore`），清理为**逻辑删除**（`deleted=1`）可回滚 |
+| **E** | AI 只能答知识库，平台明明有 27 条订单、13 条固废、5 个统计接口却答不了"海淀区有多少工业固废" | 新增工具 SPI `AiTool`（空标记接口，AI 模块**不依赖任何业务模块**）+ `StatisticsTools`（放在 `solid-waste-server`，因为只有它同时依赖 ai 与 statistics），暴露 5 个**只读**工具：概览/区域/分类/城市/订单趋势；`AiConfig` 自动收集所有 `AiTool` Bean 并通过 `defaultTools(...)` 注册；系统提示词增加"平台经营数据必须调用工具查询、不得凭记忆估算" | 新增 `StatisticsToolsTest`（9 例）：6 例委托正确性（含 `months=null` 默认 12）、3 例注册契约 —— 用 `MethodToolCallbackProvider` 真实提取回调，把**工具名集合**与"每个工具都有非空描述"钉死（`@Tool` 被误删或改名不会报错，只会让 AI 静默少一个能力）。**设计边界**：只暴露平台级聚合数据、**刻意不暴露企业排名**，因为对话接口是匿名的，任何"我的/某企业"语义都会串号或泄露他人数据 |
+
+## 三、本轮明确遗留 / 未验证
+
+- **无法实机验证的部分（本机没有可用的 API Key）**：`QWEN_API_KEY` 与 `DEEPSEEK_API_KEY` 均未设置，
+  因此"上传文档→解析→向量化→回读验证"、"重建向量"、"工具调用"、"AI 回答"这几条链路
+  **只经过单元测试（全部打桩、零费用）**，没有跑过真实的端到端。配置真实密钥后建议按顺序实机验证：
+  ① 上传一个小 txt → 状态应为 1 且分段数 > 0；② 点"重建向量" → 文档列表里 `doc 5/8` 的状态应从 3 变为 1；
+  ③ 问"京津冀有多少工业固废" → 应触发 `getCategoryStats` 并给出真实数字。
+- **`redis-stack` 服务未实机启动过**（见 A2），启用前必须先释放 16379。
+- **知识库一致性只在"写入时"验证**：没有周期性对账任务，若向量在写入之后丢失（例如持久化卷被删），
+  仍然只能靠人工发现。可考虑加一个定时校验（比对 `num_docs` 与 `chunk_count` 之和）。
+- **未清理**：`kb 1` 中的 `doc 8`（`test_kb_redis.txt`）仍保留 —— 它是测试文件但不在"同名库/重复文档/测试库"的明确范围内，留给使用者决定。
+- **AI 未做**：多轮记忆（"那它呢？"无法理解）、流式输出、LLM 调用无显式超时/重试/降级、token 用量未记录（成本不可观测）。
+- **会话记录仍只写不读**：45 条 `t_ai_conversation` 没有任何查询入口，也没有清理策略。
+- **工具调用的成本放大**：一次提问若触发工具，会产生多轮 LLM 请求；而限流按"请求数"计数，不按轮次计数。
