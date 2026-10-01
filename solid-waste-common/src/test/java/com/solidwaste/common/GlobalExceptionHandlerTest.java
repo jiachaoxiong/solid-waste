@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpInputMessage;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -52,8 +53,11 @@ class GlobalExceptionHandlerTest {
     @Test
     @DisplayName("请求体无法解析 → 400")
     void shouldReturn400OnUnreadableBody() {
+        // 用非过时的构造器：HttpMessageNotReadableException(String) 自 Spring 5.1 起已废弃，
+        // 推荐形式带上 HttpInputMessage（单元测试里没有真实输入流，显式传 null）。
+        // 处理器只读取 getMessage()，不会触及该字段。
         Result<Void> result = handler.handleMessageNotReadable(
-                new HttpMessageNotReadableException("bad json"));
+                new HttpMessageNotReadableException("bad json", (HttpInputMessage) null));
 
         assertThat(result.getCode()).isEqualTo(400);
     }
