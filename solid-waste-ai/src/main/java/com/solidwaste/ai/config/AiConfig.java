@@ -7,12 +7,8 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.DocumentTransformer;
-import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.openai.OpenAiEmbeddingModel;
-import org.springframework.ai.openai.OpenAiEmbeddingOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.redis.RedisVectorStore;
@@ -22,48 +18,55 @@ import org.springframework.context.annotation.Configuration;
 import redis.clients.jedis.JedisPooled;
 
 /**
- * Spring AI 配置 —— 多模型支持（DeepSeek Chat + 通义千问 Embedding）+ RAG 管道
+ * Spring AI 配置 —— 多厂商模型装配（DeepSeek 对话 + 通义千问向量化）+ RAG 管道
  *
- * - DeepSeek：通过 spring.ai.openai.* 自动配置（OpenAiChatModel）
- * - 通义千问 Embedding：手动创建 OpenAiEmbeddingModel（读取自定义配置）
- * - Redis VectorStore：手动创建 RedisVectorStore Bean，连接地址 / 索引名 / 前缀 /
- *   建表开关均取自 spring.ai.vectorstore.redis.* 配置（默认 Docker Redis Stack 端口 16379）
+ * - DeepSeek（对话）：Spring AI <b>自动配置</b>（{@code OpenAiChatAutoConfiguration}）
+ * - 通义千问（向量化）：Spring AI <b>自动配置 + per-model 连接覆盖</b>
+ *   （{@code spring.ai.openai.embedding.base-url/api-key}）
+ * - Redis VectorStore：<b>本类手动创建</b>，连接地址 / 索引名 / 前缀 / 建表开关取自
+ *   {@code spring.ai.vectorstore.redis.*}（默认 Docker Redis Stack 端口 16379）
  * <p>
- * <b>本类职责</b>：AI 模块的装配中心 —— 把「对话模型（DeepSeek）」「向量模型（通义千问）」
- * 「向量库（Redis Stack）」「文档分段器」「RAG 增强的 ChatClient」五个 Bean 拼装成一条完整管道，
- * 其余业务类只依赖注入结果，不直接 new 任何 AI 组件。
+ * <b>本类职责</b>：只保留「向量库（Redis Stack）」「文档分段器」「RAG 增强的 ChatClient」三个 Bean，
+ * 两个模型都交给自动配置。其余业务类只依赖注入结果，不直接 new 任何 AI 组件。
  * <p>
- * <b>关键设计：为什么要绕过 Spring AI 自动配置、改为手动建 Bean</b>
+ * <b>关键设计：为什么只有向量库必须手动建，两个模型却都不用</b>
+ * （下列依据均来自 Spring AI <b>1.1.6</b> 源码，而不是经验之谈）
  * <ol>
- *   <li><b>两家厂商共用一个协议，但配置无法共用</b>：DeepSeek 与通义千问都提供 OpenAI 兼容接口，
- *       Spring AI 只能从 {@code spring.ai.openai.*} 生成<b>一个</b> {@code OpenAiApi}（内含 base-url 与 api-key）。
- *       若 Embedding 也走自动配置，向量化请求会被发到 DeepSeek 的地址上，因此这里用
- *       {@code spring.ai.embedding.qwen.*} 的地址与密钥<b>另建一个客户端专门用于向量化</b>。
- *       <p>
- *       <b>关键约束</b>：该客户端<b>只在 {@link #embeddingModel()} 方法内构造，不注册为容器 Bean</b>。
- *       原因是自动配置的 {@code OpenAiApi} 带 {@code @ConditionalOnMissingBean(OpenAiApi.class)}，
- *       容器里一旦出现任意同类型 Bean 它就会整体退让，于是 {@code OpenAiChatModel} 会拿到这个
- *       指向通义千问的客户端去发对话请求 —— 表现为对话 401 或「模型不存在」，
- *       且报错来源是阿里云而非 DeepSeek，非常不易定位。</li>
-
- *       yml 中另有 {@code spring.ai.openai.embedding.enabled=false} —— 这是 Spring AI 1.0.x 时代的写法，
- *       在 1.1.6 中该属性已不在可用属性清单里，真正生效的开关是 {@code spring.ai.model.embedding=none}；
- *       而业务实际使用的 {@code EmbeddingModel} 始终是本类提供的那个 Bean。</li>
- *   <li><b>向量库与业务 Redis 不是同一个实例</b>：业务缓存/限流走 Lettuce（{@code spring.data.redis}，
- *       本地 6380），向量库是独立的 Redis Stack（{@code REDIS_STACK_PORT}，默认 16379，需支持 RediSearch 模块）。
- *       Spring AI 的 {@code RedisVectorStoreAutoConfiguration} 带 {@code @ConditionalOnBean(JedisConnectionFactory.class)}，
- *       而本项目的连接工厂由 Lettuce 提供，该自动配置根本不会生效 —— 这正是必须手动
- *       {@code new JedisPooled(...)} 的直接原因。</li>
- *   <li><b>元数据字段必须显式注册</b>：{@code RedisVectorStore} 默认的 {@code metadataFields} 是<b>空集合</b>，
- *       只有注册过的字段才会进入索引 schema、才能用于过滤表达式、也才会在检索结果里被回填到
- *       {@code Document} 的元数据中。{@code ChatServiceImpl} 展示引用来源时读取的 {@code filename}
- *       就依赖这里的注册；漏注册会导致引用来源全部显示「未知文件」。</li>
+ *   <li><b>向量库：自动配置在本项目里不可能生效，而且生效也缺能力</b>
+ *       <ul>
+ *         <li>{@code RedisVectorStoreAutoConfiguration} 类上带
+ *             {@code @ConditionalOnBean(JedisConnectionFactory.class)}（源码第 52 行），
+ *             而本项目的连接工厂由 <b>Lettuce</b> 提供（{@code spring.data.redis}），
+ *             容器里没有 {@code JedisConnectionFactory}，该自动配置直接不匹配。</li>
+ *         <li>它就算匹配也用不了：host/port 是从 {@code JedisConnectionFactory} 里读的（第 84-85 行），
+ *             而应用的 {@code spring.data.redis} 指向<b>业务库 6380</b>，会把向量库（16379）与业务缓存混为一谈。</li>
+ *         <li>最关键的是 {@code RedisVectorStoreProperties} 只暴露 {@code indexName}/{@code prefix}，
+ *             <b>没有 metadata-fields</b>；而 {@code kb_id}/{@code doc_id}/{@code filename} 这三个
+ *             元数据字段是本项目的命脉（按知识库过滤检索、引用来源显示文件名全靠它，
+ *             漏注册会让引用来源全变成「未知文件」）。<b>只有手工 builder 能注册它们。</b></li>
+ *       </ul></li>
+ *   <li><b>两个模型：都能走自动配置</b>。1.1.6 的
+ *       {@code OpenAIAutoConfigurationUtil#resolveConnectionProperties} 会<b>优先取 per-model 的连接属性</b>
+ *       （源码第 38-41 行：{@code modelProperties.getBaseUrl()} / {@code getApiKey()} 非空就用它，
+ *       否则回退到 {@code spring.ai.openai.base-url} / {@code api-key}），断言文案里也写明可用
+ *       {@code spring.ai.openai.<modelType>.base-url}。因此「对话走 DeepSeek、向量化走阿里云」
+ *       只需要配置，<b>不需要第二个客户端 Bean</b>。</li>
  * </ol>
+ * <p>
+ * <b>⚠️ 历史坑（已随本次迁移消除，但换个写法就会回来）</b>：本类曾经手动 {@code new OpenAiApi(...)}
+ * 构造向量化客户端，并<b>刻意不注册成 Bean</b> —— 因为
+ * {@code OpenAiChatAutoConfiguration#openAiApi()} 带 {@code @ConditionalOnMissingBean}（第 66 行），
+ * 而 {@code openAiChatModel(OpenAiApi openAiApi, ...)} 是<b>按类型注入</b>的（第 88 行）：
+ * 容器里一旦出现任意 {@code OpenAiApi} Bean，自动配置就退让，对话请求会打到阿里云上，
+ * 报错来源还是阿里云，极易被误判成「key 无效」。
+ * 现在两个模型各自由自动配置构造私有的 {@code OpenAiApi}（框架自己也这么干 —— 见
+ * {@code OpenAiEmbeddingAutoConfiguration} 第 69 行把 {@code OpenAiApi} 建成方法内局部变量），
+ * 这个陷阱随之消失。<b>若将来又要在本类里声明 {@code OpenAiApi} 类型的 Bean，请先回到这一段。</b>
  * <p>
  * <b>使用时注意（最容易被忽略的两点）</b>
  * <ul>
  *   <li><b>改了配置不等于改了口径</b>：索引 schema 只在 {@code initializeSchema=true} 且
- *       <b>索引尚不存在</b>时创建一次。{@code index} / {@code prefix} / {@code metadataFields}
+ *       <b>索引尚不存在</b>时创建一次。{@code index-name} / {@code prefix} / {@code metadataFields}
  *       一旦变更，已存在的索引不会被重建，必须手工 {@code FT.DROPINDEX} 删掉索引并重新上传文档，
  *       否则会继续沿用旧 schema（表现为过滤报错或过滤结果为空）。</li>
  *   <li>本类持有 {@code @Value} 注入的配置字段，属于<b>启动期一次性读取</b>；
@@ -76,42 +79,37 @@ import redis.clients.jedis.JedisPooled;
 @Configuration
 public class AiConfig {
 
-    /**
-     * 通义千问 Embedding 配置（独立于 DeepSeek 的 API Key 和 Base URL）
-     * <p>
-     * 取自 {@code spring.ai.embedding.qwen.api-key}，通常由环境变量 {@code QWEN_API_KEY} 提供。
-     * 该属性<b>没有默认值</b>（占位符未写 {@code :默认值}），若环境变量与 yml 都未提供，
-     * 应用会在启动阶段因占位符无法解析而直接失败 —— 这是刻意的快速失败，
-     * 避免带着无效密钥运行到第一次向量化才报错。
+    /*
+     * 说明：通义千问 Embedding 的配置（base-url / api-key / 模型名 / metadata-mode）
+     * 自 2026-09-30 起全部交给 Spring AI 自动配置，键名为 spring.ai.openai.embedding.*
+     * —— 见 application.yml 与本类类注释「为什么只有向量库必须手动建」。
+     *
+     * 这里不再持有任何 @Value 字段，也不再声明 EmbeddingModel Bean：
+     * 容器中的 EmbeddingModel 由 OpenAiEmbeddingAutoConfiguration 提供，它通过
+     * OpenAIAutoConfigurationUtil 优先读取 embedding 专属的 base-url/api-key，
+     * 因此「向量化走阿里云、对话走 DeepSeek」互不影响，也不存在
+     * 「别把 OpenAiApi 注册成 Bean」这条隐性纪律了。
+     *
+     * 迁移时必须一起满足的三个条件（否则会静默出问题）：
+     *   1) spring.ai.openai.embedding.base-url / api-key 必须显式给出，
+     *      否则会跟着对话一起打到 DeepSeek 上（表现为向量化 401 或「模型不存在」）；
+     *   2) spring.ai.openai.embedding.options.model 必须是 text-embedding-v3，
+     *      否则框架默认 text-embedding-ada-002（维度与语义空间都变，表现为「检索永远为空」）；
+     *   3) spring.ai.openai.embedding.metadata-mode 必须是 embed（框架默认也是 embed），
+     *      它决定「只把正文送去向量化」，改它等于改变向量语义。
      */
-    @Value("${spring.ai.embedding.qwen.api-key}")
-    private String qwenApiKey;
-
-    /**
-     * 通义千问 Embedding 接口地址
-     * <p>
-     * 取值来自 yml 的 {@code spring.ai.embedding.qwen.base-url}，
-     * 默认指向阿里云百炼的 OpenAI 兼容入口（{@code https://dashscope.aliyuncs.com/compatible-mode}）。
-     * 该地址与 DeepSeek 的 base-url 完全不同，<b>两者不可互换</b>。
-     */
-    @Value("${spring.ai.embedding.qwen.base-url}")
-    private String qwenBaseUrl;
-
-    /**
-     * 通义千问 Embedding 模型名
-     * <p>
-     * 默认 {@code text-embedding-v3}。注意：<b>更换 Embedding 模型会使已有向量全部失效</b> ——
-     * 不同模型的向量维度与语义空间都不一致，新旧向量混在同一个索引里检索结果会明显劣化，
-     * 换模型必须清空索引并重新入库全部文档。
-     */
-    @Value("${spring.ai.embedding.qwen.model:text-embedding-v3}")
-    private String qwenModel;
 
     /**
      * Redis 向量库连接配置 —— 与 application.yml 的 spring.ai.vectorstore.redis.* 对齐。
      *
      * 此前这些值被硬编码在 vectorStore() 方法体里，导致 yml 中对应的配置项全部失效
      * （改配置不生效的隐性陷阱）。现改为统一从配置读取，yml 为唯一事实来源。
+     * <p>
+     * <b>注意 host / port 是本项目自定义的键</b>：1.1.6 的 {@code RedisVectorStoreProperties}
+     * 里并没有这两个属性（框架是从 {@code JedisConnectionFactory} 取 host/port 的，
+     * 而本项目刻意不创建那个工厂，见类注释）。它们之所以仍放在
+     * {@code spring.ai.vectorstore.redis.*} 下，只是为了"向量库配置集中在一处"，
+     * 并不代表框架会识别它们 —— 读取方始终是本类。
      */
     @Value("${spring.ai.vectorstore.redis.host:localhost}")
     private String vectorStoreHost;
@@ -131,8 +129,12 @@ public class AiConfig {
      * <p>
      * 对应 RediSearch 的索引（{@code FT.CREATE} 的第一个参数），与 key 前缀共同决定"数据存放在哪"。
      * 注意：索引一旦创建就不会被本配置重建，改名后旧索引仍在 Redis 中占着数据。
+     * <p>
+     * 键名用 {@code index-name} 是为了与 1.1.6 的 {@code RedisVectorStoreProperties#indexName}
+     * 保持一致（此前叫 {@code index}，是项目自造的名字，容易让人以为
+     * {@code spring.ai.vectorstore.redis.index} 是框架属性 —— 框架里并没有这个键）。
      */
-    @Value("${spring.ai.vectorstore.redis.index:solid-waste-rag}")
+    @Value("${spring.ai.vectorstore.redis.index-name:solid-waste-rag}")
     private String vectorStoreIndex;
 
     /**
@@ -184,48 +186,22 @@ public class AiConfig {
     private double ragSimilarityThreshold;
 
     /**
-     * 通义千问 EmbeddingModel —— 用于文档向量化和问题向量化
-     * <p>
-     * 文档入库与用户提问<b>共用同一个向量模型</b>，这是 RAG 能检索到结果的前提：
-     * 双方必须在同一语义空间、同一向量维度上，换其中一端就会导致「检索永远为空」。
-     * <p>
-     * <b>为什么在这里 {@code new OpenAiApi} 而不是做成 Bean</b>：
-     * 自动配置的 {@code OpenAiApi}（指向 DeepSeek）带 {@code @ConditionalOnMissingBean(OpenAiApi.class)}，
-     * 容器中只要存在任意同类型的 Bean，它就会退让 —— 而 {@code OpenAiChatModel} 是按类型注入的，
-     * 于是会误用这个指向通义千问的客户端去发对话请求，导致 AI 客服始终失败
-     * （报错来自阿里云，而不是 DeepSeek，排查时极易误判为「key 无效」）。
-     * 因此向量侧的客户端只在方法内部构造、不进入容器，让对话侧的自动配置保持完好。
-     * <p>
-     * 该客户端不设置额外请求头与超时，全部沿用 Spring AI 默认值。
-     *
-     * @return 使用 {@code MetadataMode.EMBED} 模式的 Embedding 模型
-     *         <p>
-     *         {@code MetadataMode.EMBED} 表示<b>只把正文送去向量化、不把元数据拼进文本</b>，
-     *         避免元数据内容影响向量语义；该实例线程安全，可被向量库与检索流程并发复用。
-     */
-    @Bean
-    public EmbeddingModel embeddingModel() {
-        OpenAiApi qwenApi = OpenAiApi.builder()
-                .baseUrl(qwenBaseUrl)
-                .apiKey(qwenApiKey)
-                .build();
-        return new OpenAiEmbeddingModel(qwenApi,
-                MetadataMode.EMBED,
-                OpenAiEmbeddingOptions.builder()
-                        .model(qwenModel)
-                        .build());
-    }
-
-    /**
      * Redis Stack 向量存储 —— 持久化到 Docker Redis Stack
      * 手动创建 RedisVectorStore（绕过自动配置，直接使用 JedisPooled）
      * <p>
      * 连接、索引名、key 前缀、是否建 schema 全部取自 {@code spring.ai.vectorstore.redis.*}，
      * 并额外注册三个业务元数据字段，使按知识库/文档过滤检索成为可能。
+     * <p>
+     * <b>这是本项目唯一必须手动创建的 AI Bean</b>，两条理由见类注释：
+     * 自动配置带 {@code @ConditionalOnBean(JedisConnectionFactory.class)}（本项目用 Lettuce，永不匹配），
+     * 且 {@code RedisVectorStoreProperties} 没有 metadata-fields 属性。
      *
      * @param embeddingModel 向量模型
      *                       <p>
-     *                       由 Spring 注入（即 {@link #embeddingModel()} 的产物），不可为 null。
+     *                       由 Spring AI <b>自动配置</b>注入（{@code OpenAiEmbeddingAutoConfiguration}
+     *                       产出的 {@code OpenAiEmbeddingModel}），不可为 null。
+     *                       它的连接走 {@code spring.ai.openai.embedding.base-url/api-key}（阿里云），
+     *                       与对话模型的连接互不影响。
      *                       向量库在 {@code add} / {@code similaritySearch} 时都会调用它，
      *                       因此 Embedding 接口不可用时，读写向量都会失败。
      * @return 以 {@code VectorStore} 为声明类型的 Redis 向量库实例

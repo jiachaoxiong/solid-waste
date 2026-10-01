@@ -76,6 +76,13 @@ spring:
 
   # ===== Spring AI 配置（与部署环境无关，保留在公共配置）=====
   ai:
+    # 模型选择器：显式声明，不用框架的"缺省即 openai"隐含行为 ——
+    # 将来升级 Spring AI 若改了默认值，这里会直接暴露，而不是静默换模型。
+    # 取值来自 SpringAIModelProperties：chat / embedding 分别对应对话与向量化。
+    model:
+      chat: openai
+      embedding: openai
+
     # DeepSeek 作为主 LLM（OpenAI 兼容协议）
     openai:
       api-key: ${DEEPSEEK_API_KEY:your-deepseek-api-key}
@@ -85,23 +92,33 @@ spring:
           model: deepseek-flash
           temperature: 0.7
           max-tokens: 2048
+      # ===== 通义千问 Embedding（同一套 OpenAI 兼容协议，但连接不同）=====
+      # ★ 这里用的是 Spring AI 1.1.6 的 per-model 连接覆盖：
+      #   OpenAIAutoConfigurationUtil#resolveConnectionProperties 会优先取
+      #   spring.ai.openai.embedding.base-url / api-key，取不到才回退到上面的公共值。
+      #   因此"对话走 DeepSeek、向量化走阿里云"只需配置，无需任何手工 Bean。
+      #   ⚠️ 删掉这两行会静默地把向量化请求打到 DeepSeek 上（报错来自 DeepSeek 而非阿里云，
+      #      很容易被误判成"对话 key 有问题"）。
       embedding:
-        enabled: false
-
-    # 通义千问 Embedding（通过 AiConfig Bean 注入）
-    embedding:
-      qwen:
         api-key: ${QWEN_API_KEY:your-qwen-api-key}
         base-url: https://dashscope.aliyuncs.com/compatible-mode
-        model: text-embedding-v3
+        # 只把正文送去向量化、不把元数据拼进文本（框架默认值也是 embed）。
+        # ★ 改这一项等于改变向量语义，必须清空索引并重新入库全部文档。
+        metadata-mode: embed
+        options:
+          # ★ 必须显式指定：框架默认值是 text-embedding-ada-002，
+          #   一旦漏掉，表现是"检索永远为空"（维度与语义空间全变）而不是报错。
+          model: text-embedding-v3
 
-    # Redis Stack 向量存储
-    # 注意：以下各项由 AiConfig#vectorStore 手动读取（本项目绕过 Spring AI 自动配置），
-    #      因此修改此处即可生效，无需改动 Java 代码。host / port 由 profile 提供。
+    # Redis Stack 向量存储 —— 本项目唯一手动创建的 AI Bean（见 AiConfig 类注释）
+    # 注意：index-name / prefix / initialize-schema 与框架 RedisVectorStoreProperties 同名，
+    #      但 host / port 是本项目自定义的键（框架是从 JedisConnectionFactory 取这两个值的，
+    #      而本项目用 Lettuce、刻意不创建该工厂），读取方始终是 AiConfig#vectorStore。
     vectorstore:
       redis:
         initialize-schema: true
-        index: solid-waste-rag
+        # 与框架属性名一致（此前叫 index，是项目自造名，框架里没有这个键）
+        index-name: solid-waste-rag
         prefix: "kb:"
 
 # ===== RAG 检索参数（由 AiConfig 读取）=====

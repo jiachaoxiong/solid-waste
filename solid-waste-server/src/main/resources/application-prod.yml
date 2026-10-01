@@ -25,12 +25,17 @@ spring:
       password: ${REDIS_PASSWORD:}
 
   ai:
+    # 模型选择器：显式声明（与 application.yml 一致，避免依赖框架默认值）
+    model:
+      chat: openai
+      embedding: openai
     openai:
       # 生产必须提供真实的 LLM Key，不使用占位符
       api-key: ${DEEPSEEK_API_KEY}
-    embedding:
-      qwen:
+      # 向量化走阿里云：1.1.6 的 per-model 连接覆盖，会优先于上面的公共 base-url/api-key
+      embedding:
         api-key: ${QWEN_API_KEY}
+        # base-url 不在 prod 里重复写死，由 application.yml 提供（阿里云百炼的兼容入口）
     vectorstore:
       redis:
         host: ${REDIS_STACK_HOST}
