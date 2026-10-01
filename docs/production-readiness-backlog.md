@@ -547,3 +547,73 @@
 - **AI 未做**：多轮记忆（"那它呢？"无法理解）、流式输出、LLM 调用无显式超时/重试/降级、token 用量未记录（成本不可观测）。
 - **会话记录仍只写不读**：45 条 `t_ai_conversation` 没有任何查询入口，也没有清理策略。
 - **工具调用的成本放大**：一次提问若触发工具，会产生多轮 LLM 请求；而限流按"请求数"计数，不按轮次计数。
+
+---
+
+# Embedding 迁回自动配置 + AI 板块 API 体检（2026-10-01）
+
+## 一、结论先行：原来"必须手动建 Bean"的理由，有一半在 1.1.6 已不成立
+
+| 组件 | 原做法 | 1.1.6 里的真实约束（源码依据） | 结论 |
+| --- | --- | --- | --- |
+| DeepSeek 对话模型 | 自动配置 | —— | 一直没问题，保持不动 |
+| 通义千问向量模型 | 手动 `new OpenAiApi(...)` + `new OpenAiEmbeddingModel(...)`，且刻意不让客户端成为 Bean | `OpenAIAutoConfigurationUtil#resolveConnectionProperties` **第 38-41 行优先取 per-model 连接**（`modelProperties.getBaseUrl()/getApiKey()` 非空即用），断言文案亦写明 `spring.ai.openai.<modelType>.base-url` | **不必手动** → 本次迁回自动配置 |
+| Redis 向量库 | 手动 `new JedisPooled(...)` + 手工 builder | 类上 `@ConditionalOnBean(JedisConnectionFactory.class)`（第 52 行，本项目用 Lettuce 永不匹配）+ `RedisVectorStoreProperties` 只有 `indexName`/`prefix`、**没有 metadata-fields** | **必须手动** → 保持不变 |
+
+> 那段"不能把向量客户端注册成 Bean"的警告本身没错，但它只是**手动方案的纪律**：
+> `OpenAiChatAutoConfiguration#openAiApi()` 带 `@ConditionalOnMissingBean`（第 66 行），
+> 而 `openAiChatModel(OpenAiApi openAiApi, ...)` 是**按类型注入**（第 88 行），
+> 容器里一旦有任意 `OpenAiApi` Bean，对话就会打到阿里云。
+> 框架自己避开这个坑的方式是把 `OpenAiApi` 建成**方法内局部变量**
+> （`OpenAiEmbeddingAutoConfiguration` 第 69 行）—— 也就是本项目手工做的事。
+> 迁回自动配置后，这条隐性纪律随之消失。
+
+## 二、API 体检（"是否真的都在用 1.1.6 的代码"）
+
+| 检查项 | 方法 | 结果 |
+| --- | --- | --- |
+| 依赖版本 | `mvn dependency:tree -Dincludes=org.springframework.ai:*` | **全部 1.1.6**；`.m2` 里的 `spring-ai-*:1.0.0-M6` 是历史残留，**不在 classpath 上** |
+| 过时 API | `mvn clean test-compile` 捕获 deprecation 警告 | AI 主代码 **0 处**；仅 common 测试 1 处 —— `HttpMessageNotReadableException(String)`（Spring 5.1 起废弃）→ 已换 `(String, HttpInputMessage)` |
+| 死配置 | 逐个 jar 搜 `spring.ai.openai.embedding.enabled` | **只存在于 `spring-ai-spring-boot-autoconfigure-1.0.0-M6.jar`**，1.1.6 无此属性（生效开关是 `spring.ai.model.embedding`）→ 已删 |
+| 项目自造键 | 与 `RedisVectorStoreProperties` 对照 | `index` 改为框架同名 `index-name`；`host`/`port` 确认框架没有这两个属性（它从 `JedisConnectionFactory` 取）→ 保留但注释标明是项目自定义键 |
+| RAG API 是否最新 | BOM + classpath 检查 | `QuestionAnswerAdvisor` **未标记 `@Deprecated`**（可用，但不是最新推荐写法）；1.1.6 的 BOM 已管理 `spring-ai-rag`（模块化 RAG），本项目未引入 —— 见"可选后续" |
+
+## 三、迁移内容
+
+- `application.yml` / `application-prod.yml`：`spring.ai.embedding.qwen.*` → `spring.ai.openai.embedding.{base-url,api-key,options.model,metadata-mode}`；
+  删除 `embedding.enabled: false`；显式声明 `spring.ai.model.chat=openai` / `spring.ai.model.embedding=openai`（不再依赖框架的 `matchIfMissing` 默认值）
+- `AiConfig`：删除 `embeddingModel()` Bean 与三个 `@Value` 字段；`index` → `index-name`；
+  类注释整段重写为「为什么只有向量库必须手动建」并附上 1.1.6 的源码行号
+
+## 四、验证
+
+1. **编译 + 全量测试：288 个用例全绿**（AI 模块 45 个），deprecation 警告归零。
+2. 新增 `AiConfigContractTest`（6 例）静态契约：per-model 连接必须存在、`options.model`/`metadata-mode` 必须显式、
+   旧前缀 `spring.ai.embedding.qwen` 与 `enabled: false` 不许回来、`AiConfig` 不许再声明 `OpenAiApi`/`EmbeddingModel` Bean、
+   向量库手工 Bean 与三个元数据字段一个都不能少。
+3. **运行期证据**（8081 上真实启动，16 秒）——自动配置报告：
+   - `OpenAiChatAutoConfiguration matched: @ConditionalOnProperty (spring.ai.model.chat=openai) matched`
+   - `OpenAiChatAutoConfiguration#openAiApi matched: @ConditionalOnMissingBean (OpenAiApi) did not find any beans`
+     ← 历史坑的前提（容器里没有 `OpenAiApi` Bean）成立
+   - `OpenAiEmbeddingAutoConfiguration matched: @ConditionalOnProperty (spring.ai.model.embedding=openai) matched`
+   - `OpenAiEmbeddingAutoConfiguration#openAiEmbeddingModel matched: @ConditionalOnMissingBean (OpenAiEmbeddingModel) did not find any beans`
+     ← 手工 Bean 确实已移除，模型由自动配置提供
+   - `RedisVectorStoreAutoConfiguration: Did not match: @ConditionalOnBean (...JedisConnectionFactory...) did not find any beans`
+     ← **向量库必须手动的直接证据**（`Matched` 里其它条件都满足，只差这一个）
+4. **端到端反证（向量化是否仍走阿里云）**：对已迁移实例 POST `/api/public/ai/chat`，检索阶段返回
+   `HTTP 401 - {"error":{"message":"Incorrect API key provided. For details, see: https://help.aliyun.com/zh/model-studio/error-code#apikey-error"...}`，
+   堆栈为 `OpenAiEmbeddingModel.dimensions → EmbeddingModel.embed → OpenAiEmbeddingModel.call` ——
+   **自动配置产出的 EmbeddingModel 确实在请求阿里云**（401 只是因为本地用的是占位 key）。
+5. 迁移的额外收益：自动配置给 `OpenAiEmbeddingModel` 装上了 `SpringAiRetryAutoConfiguration` 的 `RetryTemplate`
+   （原手工构造用的是不带重试的 3 参构造器），日志中可见 `Retry error. Retry count: 1`。
+
+## 五、风险评估与残留
+
+- **已有向量仍然有效、无需重建**：`spring.ai.openai.embedding.metadata-mode` 的框架默认值就是 `embed`，
+  与迁移前硬编码的 `MetadataMode.EMBED` 一致；模型名也仍显式是 `text-embedding-v3`
+  → 送去向量化的文本与请求形状都没变（两项均可从源码核对）。
+- ⚠️ **仍未做真机检索验证**：本机没有可用的 `QWEN_API_KEY`。第 4 条证明了"请求确实发往阿里云"，
+  但"用真实 key 能检索到内容、引用来源正常"仍未验证 —— 配好 key 后建议点一次「重建向量」再问一句业务问题。
+- **可选后续**：改用 1.1.6 的模块化 RAG（BOM 已管理 `spring-ai-rag`；该 artifact 未下载到本地，
+  因此其中的类名未经本地核对）。`QuestionAnswerAdvisor` 未废弃，但新 API 能提供**框架级**的"空上下文/无相关内容"处理，
+  正好对应 C2 里目前靠提示词实现的降级分支。

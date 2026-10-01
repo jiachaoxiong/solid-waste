@@ -100,10 +100,13 @@ DB_USERNAME=root
 DB_PASSWORD=your_db_password   # dev 默认 123456，生产必须注入
 REDIS_PORT=6380
 JWT_SECRET=your-256-bit-random-secret   # 生成：openssl rand -base64 32
-DEEPSEEK_API_KEY=...           # 仅 AI 问答需要
-QWEN_API_KEY=...               # 仅知识库向量化需要
+DEEPSEEK_API_KEY=...           # 对话模型（DeepSeek）
+QWEN_API_KEY=...               # 向量化模型（通义千问 text-embedding-v3）
 ```
 
+> 两个 AI 厂商共用 OpenAI 兼容协议，靠 `spring.ai.openai.embedding.base-url/api-key`
+> 这组 **per-model 连接属性**分开（1.1.6 的 `OpenAIAutoConfigurationUtil` 会优先取它们）——
+> 详见 `AiConfig` 的类注释与 `application.yml` 里的注释。
 > 未配置 AI 密钥时，**除 AI 问答外的功能全部可正常使用**（AI 相关接口会明确报错，不影响启动）。
 
 ### 3. 启动后端
