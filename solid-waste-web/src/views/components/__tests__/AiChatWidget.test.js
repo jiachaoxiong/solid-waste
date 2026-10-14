@@ -13,17 +13,24 @@
  *    引用来源为空时，用户会把"模型的通用知识"误当成"有依据的回答"。
  *    但网络异常时的兜底提示（"AI 服务暂时不可用"）不属于此类，不能被标成
  *    "基于通用知识"——所以只有真正走完一次 AI 调用的消息才带 answered 标记。
+ *
+ * ③ **"新建会话"必须同时清服务端记忆（登录用户）**
+ *    登录用户的记忆按 userId 存在服务端（见 ChatServiceImpl#memoryConversationId），
+ *    只清空界面气泡并不等于"AI 忘了"。反事实：把 newSession 里的 clearChatMemory()
+ *    去掉，下面的用例立即失败；而匿名访客本就没有记忆，不该发这个请求。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import ElementPlus from 'element-plus'
 
 vi.mock('@/api/ai', () => ({
-  aiChat: vi.fn()
+  aiChat: vi.fn(),
+  clearChatMemory: vi.fn()
 }))
 
-import { aiChat } from '@/api/ai'
+import { aiChat, clearChatMemory } from '@/api/ai'
+import { useAuthStore } from '@/stores/useAuthStore'
 import AiChatWidget from '@/views/components/AiChatWidget.vue'
 
 /** Element Plus 图标在真实应用里由 main.js 全局注册，测试中 stub 掉即可 */
@@ -36,11 +43,17 @@ const GLOBAL_STUBS = {
   Promotion: true
 }
 
-/** 打开面板后的组件实例 */
-async function mountWidget() {
+/**
+ * 打开面板后的组件实例
+ *
+ * @param {import('pinia').Pinia} [pinia] 需要预置登录状态时传入同一个 pinia 实例，
+ *        否则组件里的 useAuthStore() 与测试里的不是同一份状态
+ */
+async function mountWidget(pinia = createPinia()) {
+  setActivePinia(pinia)
   const wrapper = mount(AiChatWidget, {
     global: {
-      plugins: [createPinia(), ElementPlus],
+      plugins: [pinia, ElementPlus],
       stubs: GLOBAL_STUBS
     }
   })
@@ -64,6 +77,9 @@ function lastReply(wrapper) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // useAuthStore 初始化时会从 localStorage 读 userInfo，若不清理，上一个用例
+  // 通过 setUserInfo() 写入的登录态会"泄漏"到下一个用例（匿名用例会因此误判为已登录）
+  localStorage.clear()
 })
 
 describe('AiChatWidget 渲染安全', () => {
@@ -128,5 +144,50 @@ describe('AiChatWidget 引用来源与无依据提示', () => {
     expect(reply.text()).toContain('AI 服务暂时不可用')
     // 这不是模型基于通用知识的回答，而是本地兜底，不能给用户"知识库没命中"的暗示
     expect(reply.find('.ai-sources-empty').exists()).toBe(false)
+  })
+})
+
+describe('AiChatWidget 新建会话与服务端记忆', () => {
+  /** 点面板头部的「新建会话」按钮 */
+  async function clickNewSession(wrapper) {
+    await wrapper.find('.ai-panel-header .el-button').trigger('click')
+    await flushPromises()
+  }
+
+  it('登录用户点「新建会话」时必须请求后端清空记忆', async () => {
+    clearChatMemory.mockResolvedValue({ data: true })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().setUserInfo({ userId: 9, username: 'producer' })
+
+    const wrapper = await mountWidget(pinia)
+    await clickNewSession(wrapper)
+
+    // 只清界面气泡不等于"AI 忘了"：服务端那份记忆必须一并清掉
+    expect(clearChatMemory).toHaveBeenCalledTimes(1)
+  })
+
+  it('匿名访客点「新建会话」不发清理请求', async () => {
+    const wrapper = await mountWidget()
+
+    // 先守住本用例的前提：确实是未登录状态（否则"没发请求"会因为错误的原因通过）
+    expect(useAuthStore().isLoggedIn).toBe(false)
+
+    await clickNewSession(wrapper)
+
+    // 匿名访客本来就没有记忆；发这个请求既无意义，也会白白触发一次 401
+    expect(clearChatMemory).not.toHaveBeenCalled()
+  })
+
+  it('清理失败时必须如实告知，不能假装已经忘记', async () => {
+    clearChatMemory.mockRejectedValue(new Error('backend down'))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().setUserInfo({ userId: 9, username: 'producer' })
+
+    const wrapper = await mountWidget(pinia)
+    await clickNewSession(wrapper)
+
+    expect(wrapper.text()).toContain('服务端记忆清理失败')
   })
 })

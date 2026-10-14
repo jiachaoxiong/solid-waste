@@ -207,6 +207,57 @@ class AiControllerTest {
     }
 
     @Nested
+    @DisplayName("对话记忆管理")
+    class ChatMemoryApi {
+
+        /**
+         * 测试：清空记忆以 Token 身份为准
+         * <p>
+         * <b>本用例验证不了"未登录返回 401"</b>：{@code standaloneSetup} 不加载 Spring Security
+         * 的过滤器链与方法级安全拦截器，{@code @PreAuthorize} 在此<b>不会生效</b>。
+         * 因此这里只锁定后半段契约——"身份取自 Token 并以该身份调用服务"；
+         * "该路径必须登录"由 {@code SecurityWhitelistTest} 从白名单侧守住。
+         */
+        @Test
+        @DisplayName("清空记忆 - 以 Token 身份调用，忽略伪造的 userId 参数")
+        void shouldClearMemoryForTokenUser() throws Exception {
+            when(chatService.clearMemory(1L)).thenReturn(true);
+
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken("1", null,
+                            List.of(new SimpleGrantedAuthority("ROLE_PRODUCER"))));
+            try {
+                mockMvc.perform(delete("/api/ai/chat/memory")
+                                .param("userId", "999"))   // 清别人记忆的尝试，必须被忽略
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.code").value(200))
+                        .andExpect(jsonPath("$.data").value(true));
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+
+            verify(chatService).clearMemory(1L);
+            verify(chatService, never()).clearMemory(999L);
+        }
+
+        /**
+         * 测试：认证通过却取不到身份时的防御性返回
+         * <p>
+         * 这是一种"不该发生但要能兜住"的组合，实现选择返回 false 而不是"顺手清一个"——
+         * 因为此时任何"猜一个身份"的做法都可能清掉别人的记忆。
+         */
+        @Test
+        @DisplayName("清空记忆 - 取不到身份时返回 false 而不是随手清一个")
+        void shouldReturnFalseWhenIdentityMissing() throws Exception {
+            when(chatService.clearMemory(null)).thenReturn(false);
+
+            mockMvc.perform(delete("/api/ai/chat/memory"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data").value(false));
+        }
+    }
+
+    @Nested
     @DisplayName("知识库管理")
     class KnowledgeBaseApi {
 

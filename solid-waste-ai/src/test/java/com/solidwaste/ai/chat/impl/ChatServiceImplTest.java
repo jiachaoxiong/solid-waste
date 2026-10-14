@@ -14,6 +14,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
+import org.springframework.ai.chat.client.advisor.api.Advisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -21,8 +24,10 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.openai.OpenAiChatOptions;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -62,6 +67,16 @@ class ChatServiceImplTest {
     @Mock
     private AiConversationMapper conversationMapper;
 
+    /**
+     * 记忆存储桩 —— 本类只用于装配 advisor，不校验存储行为
+     * <p>
+     * 关于多轮记忆本身的测试（跨轮次是否真的记得、匿名是否没有记忆、清空是否生效）
+     * 见 {@link ChatServiceMemoryTest}：那边走的是<b>真实 advisor 链路</b>，
+     * 因为"记忆有没有生效"完全由框架代码决定，mock 掉 ChatClient 是验证不出来的。
+     */
+    @Mock
+    private ChatMemory chatMemory;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private ChatServiceImpl chatService;
@@ -70,7 +85,8 @@ class ChatServiceImplTest {
     void setUp() {
         lenient().when(chatModel.getDefaultOptions())
                 .thenReturn(OpenAiChatOptions.builder().model(CONFIGURED_MODEL).build());
-        chatService = new ChatServiceImpl(chatClient, chatModel, conversationMapper, objectMapper);
+        chatService = new ChatServiceImpl(chatClient, chatModel, conversationMapper, objectMapper,
+                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build());
     }
 
     @Nested
@@ -86,7 +102,14 @@ class ChatServiceImplTest {
             ChatRequestDTO request = buildRequest("什么是固废分类？", "session-001", null);
 
             ChatResponse mockResponse = mockChatResponse("固废分类包括工业固废、建筑垃圾、生活垃圾和危险废物四大类。");
-            when(chatClient.prompt().system(anyString()).user(anyString()).call().chatResponse())
+            // 登录用户（userId > 0）的调用链比匿名多两跳：
+            //   先挂记忆 advisor（advisors(Advisor...)），再传会话ID参数（advisors(Consumer)）
+            // 因此这里的桩必须按"实际调用链的形状"搭出来 —— 少搭一跳就会得到
+            // 一个深层桩返回的空响应，表现为"回答是 null"这种很难定位的失败。
+            when(chatClient.prompt().system(anyString()).user(anyString())
+                    .advisors(any(Advisor[].class))
+                    .advisors(any(Consumer.class))
+                    .call().chatResponse())
                     .thenReturn(mockResponse);
 
             ChatResponseVO result = chatService.chat(1L, request);

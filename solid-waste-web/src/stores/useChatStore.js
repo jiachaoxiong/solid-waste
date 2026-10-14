@@ -8,7 +8,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { aiChat } from '@/api/ai'
+import { aiChat, clearChatMemory } from '@/api/ai'
 import { useAuthStore } from '@/stores/useAuthStore'
 
 export const useChatStore = defineStore('chat', () => {
@@ -28,9 +28,23 @@ export const useChatStore = defineStore('chat', () => {
     isOpen.value = !isOpen.value
   }
 
-  function newSession() {
+  async function newSession() {
     sessionId.value = generateUUID()
     messages.value = []
+    // 与 AiChatWidget.vue 保持一致：登录用户的记忆由服务端按 userId 保存，
+    // 只清前端气泡并不等于"AI 忘了"，必须同时请求后端清空
+    const authStore = useAuthStore()
+    if (authStore.userInfo?.userId) {
+      try {
+        await clearChatMemory()
+      } catch {
+        messages.value.push({
+          role: 'assistant',
+          content: '已开启新会话，但服务端记忆清理失败，AI 可能仍记得上一轮内容。',
+          sources: []
+        })
+      }
+    }
   }
 
   async function sendMessage(text) {
@@ -38,8 +52,7 @@ export const useChatStore = defineStore('chat', () => {
     messages.value.push({ role: 'user', content: text })
     loading.value = true
     try {
-      const authStore = useAuthStore()
-      const res = await aiChat({ question: text, sessionId: sessionId.value }, authStore.userInfo?.userId || 0)
+      const res = await aiChat({ question: text, sessionId: sessionId.value })
       messages.value.push({
         role: 'assistant',
         content: res.data?.answer || '抱歉，我没有理解你的问题。',

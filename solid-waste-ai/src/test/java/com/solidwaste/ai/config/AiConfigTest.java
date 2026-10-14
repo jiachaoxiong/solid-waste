@@ -5,7 +5,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -96,6 +100,37 @@ class AiConfigTest {
         assertThat(chatClient).isNotNull();
         // 顺带确认空工具列表不会让调用链断裂（真的能跑完一次）
         assertThat(chatClient.prompt().user("固废怎么分类？").call().content()).isNotBlank();
+    }
+
+    /**
+     * 测试：记忆窗口长度必须取自 {@code ai.memory.max-messages}
+     * <p>
+     * <b>为什么需要它</b>：{@code ChatMemoryAutoConfiguration} 也提供 {@code ChatMemory}
+     * （框架默认 20 条窗口），且带 {@code @ConditionalOnMissingBean}；
+     * 也就是说 <b>删掉 AiConfig#chatMemory 不会报任何错</b>，只会悄悄变成"记得 20 条"，
+     * 每一轮对话都要把更多历史拼进提示词 —— 直接增加 token 费用与响应延迟，且没有任何症状。
+     * <p>
+     * 反事实：删掉 {@code .maxMessages(chatMemoryMaxMessages)}，窗口会退回 20，本用例失败。
+     */
+    @Test
+    @DisplayName("记忆窗口长度取自 ai.memory.max-messages（而非框架默认 20）")
+    void shouldApplyChatMemoryWindowFromConfig() {
+        AiConfig config = new AiConfig();
+        // 刻意用与框架默认值（20）不同的数字，避免"恰好相等"造成的假通过
+        ReflectionTestUtils.setField(config, "chatMemoryMaxMessages", 6);
+
+        ChatMemory memory = config.chatMemory();
+        String conversationId = "user:1";
+
+        memory.add(conversationId, new SystemMessage("系统提示词"));
+        for (int i = 0; i < 9; i++) {
+            memory.add(conversationId, new UserMessage("问题" + i));
+        }
+
+        List<Message> kept = memory.get(conversationId);
+        assertThat(kept).as("窗口应被限制为配置的 6 条，而不是 20 条").hasSize(6);
+        assertThat(kept.get(0)).as("系统消息不参与淘汰").isInstanceOf(SystemMessage.class);
+        assertThat(kept.get(kept.size() - 1).getText()).as("保留的应是最新的消息").isEqualTo("问题8");
     }
 
     /**

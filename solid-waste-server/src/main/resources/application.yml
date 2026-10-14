@@ -131,6 +131,15 @@ rag:
   top-k: 3
   similarity-threshold: 0.5
 
+# ===== AI 对话记忆（由 AiConfig 读取）=====
+# 只对【登录用户】生效：匿名请求不挂记忆 advisor（见 ChatServiceImpl#chat），
+# 游客的每一轮提问仍是独立的 RAG，而登录用户能记住最近几轮。
+# max-messages 是"消息条数"而不是轮数：一轮问答 = 1 条 user + 1 条 assistant，故默认 10 ≈ 最近 5 轮。
+# 记忆保存在进程内存中（不落库、无过期时间），应用重启即清空；调大直接增加每轮对话的 token 费用。
+ai:
+  memory:
+    max-messages: 10
+
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**/*.xml
   type-aliases-package: com.solidwaste

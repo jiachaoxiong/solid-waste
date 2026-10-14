@@ -179,6 +179,33 @@ public class AiController {
     }
 
     /**
+     * 清空当前登录用户的对话记忆（需登录，任何角色可用）
+     * <p>
+     * <b>本接口不在免认证白名单里</b>：路径不属于 {@code SecurityWhitelist.PUBLIC_PATHS}
+     * （那份白名单只放行 {@code /api/public/**} 与 {@code /api/auth/**} 等），
+     * 因此未携带有效 Token 的请求会由 Spring Security 直接返回 401，根本走不到方法体。
+     * 方法上的 {@code @PreAuthorize("isAuthenticated()")} 是第二道保险 ——
+     * 万一将来有人误把本路径加进白名单，这里仍会拦住匿名请求。
+     * <p>
+     * <b>身份只来自 Token</b>：不接收任何用户ID参数（理由同 {@link #chat}），
+     * 否则任何人都能清掉指定用户的记忆。
+     *
+     * @return 是否真的执行了清空
+     *         <p>
+     *         {@code true} 表示已清空（原本就没有记忆时同样返回 true，属幂等）；
+     *         {@code false} 只会出现在"认证通过却取不到用户ID"这种不应存在的组合下，
+     *         属于防御性返回，不是业务失败
+     */
+    @PreAuthorize("isAuthenticated()")
+    @DeleteMapping("/ai/chat/memory")
+    public Result<Boolean> clearChatMemory() {
+        // 认证明明已经通过却取不到 userId，说明认证链路与身份读取不一致；
+        // 此时绝不能"顺手清一个"，宁可返回 false 让调用方看到没生效
+        Long userId = CurrentUserUtil.getUserIdOrNull();
+        return Result.ok(chatService.clearMemory(userId));
+    }
+
+    /**
      * 解析客户端真实 IP —— 作为匿名限流的维度
      * <p>
      * <b>前提与风险</b>：优先取 {@code X-Forwarded-For} 的第一段，这要求应用部署在

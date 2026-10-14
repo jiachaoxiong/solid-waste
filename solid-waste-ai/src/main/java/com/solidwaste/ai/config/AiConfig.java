@@ -4,7 +4,10 @@ import java.util.List;
 
 import com.solidwaste.ai.tool.AiTool;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.DocumentTransformer;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
@@ -26,8 +29,9 @@ import redis.clients.jedis.JedisPooled;
  * - Redis VectorStore：<b>本类手动创建</b>，连接地址 / 索引名 / 前缀 / 建表开关取自
  *   {@code spring.ai.vectorstore.redis.*}（默认 Docker Redis Stack 端口 16379）
  * <p>
- * <b>本类职责</b>：只保留「向量库（Redis Stack）」「文档分段器」「RAG 增强的 ChatClient」三个 Bean，
- * 两个模型都交给自动配置。其余业务类只依赖注入结果，不直接 new 任何 AI 组件。
+ * <b>本类职责</b>：保留「向量库（Redis Stack）」「文档分段器」「RAG 增强的 ChatClient」
+ * 「对话记忆」「记忆 advisor」五个 Bean，两个模型都交给自动配置。
+ * 其余业务类只依赖注入结果，不直接 new 任何 AI 组件。
  * <p>
  * <b>关键设计：为什么只有向量库必须手动建，两个模型却都不用</b>
  * （下列依据均来自 Spring AI <b>1.1.6</b> 源码，而不是经验之谈）
@@ -186,6 +190,20 @@ public class AiConfig {
     private double ragSimilarityThreshold;
 
     /**
+     * 对话记忆窗口长度（最多保留多少条消息），取自 {@code ai.memory.max-messages}，默认 10
+     * <p>
+     * 窗口计量单位是<b>消息条数而不是问答轮数</b>：一轮问答会产生 1 条 user + 1 条 assistant，
+     * 因此默认 10 约等于"记得最近 5 轮"。另外系统消息永不淘汰
+     * （{@code MessageWindowChatMemory#process} 第 103 行：遇到 {@code SystemMessage} 直接保留），
+     * 因此实际可用的问答轮数不会被系统消息挤占。
+     * <p>
+     * 取值过小（&lt; 4）记忆基本形同虚设 —— 刚写完的问答立刻被挤出窗口；
+     * 取值过大则每一轮都要把更多历史拼进提示词，直接增加 token 费用与响应延迟。
+     */
+    @Value("${ai.memory.max-messages:10}")
+    private int chatMemoryMaxMessages;
+
+    /**
      * Redis Stack 向量存储 —— 持久化到 Docker Redis Stack
      * 手动创建 RedisVectorStore（绕过自动配置，直接使用 JedisPooled）
      * <p>
@@ -318,5 +336,54 @@ public class AiConfig {
                 // 传空数组是合法且安全的（等于"本次没有任何工具可用"）
                 .defaultTools(aiTools.toArray())
                 .build();
+    }
+
+    /**
+     * 对话记忆存储 —— 进程内、按会话ID隔离的消息窗口
+     * <p>
+     * 这是「AI 能不能记住上一轮」的唯一开关，由 {@link #chatMemoryAdvisor(ChatMemory)} 消费。
+     * 选用框架自带的 {@link MessageWindowChatMemory} + {@code InMemoryChatMemoryRepository}，
+     * 而不是自己写一个 Map 容器：两者都在<b>已引入</b>的 {@code spring-ai-model} 里
+     * （{@code ChatMemoryAutoConfiguration} 提供的也正是同样的一套），<b>不需要新增任何依赖</b>。
+     * <p>
+     * <b>⚠️ 进程重启即清空</b>：这是内存实现，不是持久化记忆。要跨重启保留，只需把下面换成
+     * {@code JdbcChatMemoryRepository}（或 Redis/Mongo 等实现），调用方无需改动 ——
+     * {@code ChatServiceImpl} 只依赖 {@link ChatMemory} 抽象。
+     * <p>
+     * <b>⚠️ 与自动配置的关系</b>：1.1.6 的 {@code ChatMemoryAutoConfiguration#chatMemory}
+     * 带 {@code @ConditionalOnMissingBean}，而用户配置先于自动配置注册，所以本 Bean 生效。
+     * 注意这也意味着<b>删掉本方法不会报错</b>，只是窗口长度会悄悄变成框架默认的 20 条。
+     */
+    @Bean
+    public ChatMemory chatMemory() {
+        return MessageWindowChatMemory.builder()
+                .maxMessages(chatMemoryMaxMessages)
+                .build();
+    }
+
+    /**
+     * 对话记忆 advisor —— 把历史消息拼进提示词，并把本轮问答写回记忆
+     * <p>
+     * <b>刻意不放进 {@link #chatClient} 的 {@code defaultAdvisors}</b>，原因是该 advisor 对
+     * "会话ID"参数是<b>硬断言</b>：{@code BaseChatMemoryAdvisor#getConversationId} 第 38-39 行为
+     * {@code Assert.notNull(context.get(ChatMemory.CONVERSATION_ID), "conversationId cannot be null")}。
+     * 即"注册了就必须每次传会话ID，否则调用直接抛异常"。而本项目的对话接口是<b>匿名可访问</b>的
+     * 公开接口：若默认注册，匿名提问会 500；若给匿名请求随便编一个会话ID，
+     * 则所有匿名访客共用一个记忆（互相串话），且会话条目无上限增长。
+     * 因此改为<b>按请求决定是否挂载</b> —— 见 {@code ChatServiceImpl#chat}，只有登录用户才挂。
+     * <p>
+     * 顺序沿用框架默认（{@code Advisor.DEFAULT_CHAT_MEMORY_PRECEDENCE_ORDER} =
+     * {@code Integer.MIN_VALUE + 1000}），排在 {@code QuestionAnswerAdvisor}（order = 0）<b>之前</b>。
+     * <b>这个顺序是正确的，不要"顺手"对调</b>：先注入历史，随后检索仍以"当前问题"为查询
+     * （{@code QuestionAnswerAdvisor#before} 第 111 行取 {@code prompt().getUserMessage()}，
+     * 即<b>最后</b>一条 user 消息，历史消息排在它之前，所以检索不会被历史带偏）；
+     * 同时记忆里写入的是<b>未经检索增强的原始问题</b>，而不是拼了知识库片段的完整提示词。
+     * <p>
+     * 说明：记忆内容以明文保存在进程内存中，无加密、无过期时间、重启即失，
+     * 只适用于"同一用户短时间内连续追问"这一场景。
+     */
+    @Bean
+    public MessageChatMemoryAdvisor chatMemoryAdvisor(ChatMemory chatMemory) {
+        return MessageChatMemoryAdvisor.builder(chatMemory).build();
     }
 }

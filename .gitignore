@@ -33,3 +33,7 @@ Thumbs.db
 .env
 .env.local
 .superpowers/
+
+# 本机构建/源码核对的临时目录（沙箱下旧 target 不可写时用来跑 Maven、解压 sources jar）
+.build-tmp/
+.tmp-src/

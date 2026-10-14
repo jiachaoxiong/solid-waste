@@ -614,6 +614,74 @@
   → 送去向量化的文本与请求形状都没变（两项均可从源码核对）。
 - ⚠️ **仍未做真机检索验证**：本机没有可用的 `QWEN_API_KEY`。第 4 条证明了"请求确实发往阿里云"，
   但"用真实 key 能检索到内容、引用来源正常"仍未验证 —— 配好 key 后建议点一次「重建向量」再问一句业务问题。
-- **可选后续**：改用 1.1.6 的模块化 RAG（BOM 已管理 `spring-ai-rag`；该 artifact 未下载到本地，
-  因此其中的类名未经本地核对）。`QuestionAnswerAdvisor` 未废弃，但新 API 能提供**框架级**的"空上下文/无相关内容"处理，
-  正好对应 C2 里目前靠提示词实现的降级分支。
+- **可选后续（API 已核实，可直接实施）**：改用 1.1.6 的模块化 RAG。`spring-ai-rag-1.1.6` 的 sources 已取到本地并逐类核对（全模块共 26 个类）：
+  `RetrievalAugmentationAdvisor implements BaseAdvisor`（检索结果写在**响应级** metadata，键名 `rag_document_context`）、
+  `VectorStoreDocumentRetriever`（builder 支持 `vectorStore`/`similarityThreshold`/`topK`/`filterExpression`；
+  请求级过滤键为 `FILTER_EXPRESSION="vector_store_filter_expression"`，**字符串与 `Filter.Expression` 都接受**）、
+  `ContextualQueryAugmenter`（`DEFAULT_ALLOW_EMPTY_CONTEXT=false`，空上下文时**仍会调用模型**，只是把用户消息换成内置英文模板 → 中文产品必须自定义）。
+  该 artifact 只依赖 `spring-ai-client-chat` 与 `spring-ai-vector-store`（两者均已在 classpath 上），**引入成本为零**。
+  `QuestionAnswerAdvisor`（`@since 1.0.0`）**未标记 `@Deprecated`**，故这属于架构升级而非必须修。
+
+# AI 多轮记忆（仅登录用户，进程内存窗口）（2026-10-14）
+
+## 一、修复前现场：AI 其实没有多轮记忆，但界面看起来"像有"
+
+| 现象 | 事实 | 证据 |
+| --- | --- | --- |
+| 界面上像连续对话 | 只是组件内的气泡列表 | `AiChatWidget.vue` 的 `messages` 是组件内 `ref`，每次只发 `{question, sessionId}` |
+| 有 `sessionId` 与会话表 | `sessionId` 只是**落库分组标识** | `t_ai_conversation` 有 `session_id` 与索引、45 条数据，但**没有任何代码读回** |
+| 代码注释也这么说 | 「没有多轮记忆：sessionId 只是落库时的分组标识」 | `ChatServiceImpl` 类注释、`AiConversation.java` 第 68 行 |
+| advisor 链里没有记忆 | `chatClient` 只挂了 `QuestionAnswerAdvisor` + `defaultTools` | `AiConfig#chatClient`（当时 304-321 行） |
+
+> **安全前提（决定了方案怎么选）**：`POST /api/public/ai/chat` 是**匿名**接口，而 `sessionId`
+> 由前端生成、写在请求体里，服务端无法验证归属。**绝不能拿它当记忆键** —— 那等于把"多轮记忆"
+> 变成一个越权读接口：填上别人的 sessionId 就能让模型复述别人的对话。
+
+## 二、设计决策（含理由）
+
+| 决策 | 做法 | 理由 |
+| --- | --- | --- |
+| 谁有记忆 | **只有登录用户**（`userId > 0`）；匿名请求一行都不多挂 | 匿名没有稳定且可信的身份，且匿名可被无限发起 |
+| 记忆键 | `"user:" + userId`（服务端拼） | `userId` 来自 JWT 不可伪造；条目数 **天然有界**（≤ 用户数）。`InMemoryChatMemoryRepository` 是纯 `ConcurrentHashMap`，**无 TTL、无整体淘汰**，键必须自己就有界 |
+| 挂载方式 | **按请求** `.advisors(chatMemoryAdvisor)`，而非注册成 default advisor | `BaseChatMemoryAdvisor#getConversationId` 对缺失参数是**硬断言**（`Assert.notNull(..., "conversationId cannot be null")`）。全局挂载后匿名请求必抛异常；若给匿名伪造一个 id，则每次请求都新建一条永不回收的记忆 |
+| advisor 顺序 | **不显式设置**，用框架默认 | 默认 `DEFAULT_CHAT_MEMORY_PRECEDENCE_ORDER = Integer.MIN_VALUE + 1000`，早于 `QuestionAnswerAdvisor` 的 `order = 0`：先注入历史、并让记忆里留存的是**用户原始问题**；随后检索用的是 `Prompt#getUserMessage()`（**最后一个** user 消息 = 当前问题），历史不会被拿去检索 |
+| 存储 | 框架自带 `MessageWindowChatMemory` + `InMemoryChatMemoryRepository` | 零新增依赖；窗口可配（`ai.memory.max-messages`，默认 10 条 ≈ 5 轮）。将来换持久化只需替换 `ChatMemoryRepository` Bean |
+| "新建会话"语义 | 前端按钮同时调用后端清空接口 | 记忆按 `userId` 存，只清界面气泡**不等于 AI 忘了**；清理失败要如实提示 |
+
+## 三、改动清单
+
+- `AiConfig`：新增 `chatMemory()`（`MessageWindowChatMemory`，窗口取 `ai.memory.max-messages`）与
+  `chatMemoryAdvisor(ChatMemory)` 两个 Bean；注释写明「删掉 `chatMemory()` 不会报错，只会静默退回框架默认窗口」
+  （1.1.6 的 `ChatMemoryAutoConfiguration#chatMemory` 带 `@ConditionalOnMissingBean`）
+- `ChatServiceImpl`：构造器 4 → 6 参（增 `ChatMemory`、`MessageChatMemoryAdvisor`）；
+  `chat()` 中 `userId > 0` 时挂 advisor 并传 `ChatMemory.CONVERSATION_ID`（**挂 advisor 与传参数必须成对**）；
+  新增 `clearMemory(Long)` 与私有 `memoryConversationId(Long)`
+- `ChatService` 接口：新增 `clearMemory(Long)`，javadoc 写明"匿名/非法身份返回 false"
+- `AiController`：新增 `DELETE /api/ai/chat/memory`（**不在 `/public` 白名单内**）
+- `application.yml`：新增 `ai.memory.max-messages: 10`（含"条数 ≠ 轮数、内存态重启即失忆"的注释）
+- 前端：`api/ai.js` 去掉**无效**的 `userId` query 参数（后端从不读）、新增 `clearChatMemory()`；
+  `AiChatWidget.vue` 与 `useChatStore.js` 的「新建会话」在登录态下先清服务端记忆，失败则如实提示
+
+## 四、验证
+
+1. **后端全量 300 个用例全绿**（此前 288；本次 +6 记忆、+3 白名单、+1 `AiConfigTest`、+2 `AiControllerTest`）。
+2. **前端 14 文件 / 144 用例全绿**（此前 141）。
+3. **新增 `ChatServiceMemoryTest`（6 例，真实 advisor 链路、零外部调用）**：登录用户跨 `sessionId` 仍记得、
+   匿名无记忆、不同用户同一 `sessionId` 不串话、清空后失忆、非法身份清空不误伤他人、有历史时检索仍用当前问题。
+4. **反事实验证（实测失败条数，非推测）**：
+   - 删掉 `chat()` 里挂 advisor 的那段 → 6 条中**失败 2 条**（记不住 / 真实用户记忆压根没存）；
+     此时"清空后不记得"反而恒真通过 —— 说明那条断言守不住"advisor 有没有挂上"。
+   - 把会话ID改成前端 `sessionId` → 6 条中**失败 4 条**，其中
+     `shouldIsolateMemoryBetweenUsers`（同一 `sessionId` 的不同用户互相看到历史）就是**越权读**的直接体现。
+5. `SecurityWhitelistTest` 新增断言：`DELETE /api/ai/chat/memory` **不得**出现在匿名白名单里
+   （白名单一旦被顺手加宽，这个接口就会变成无需登录的破坏性入口）。
+
+## 五、残留与未验证
+
+- ⚠️ **仍未做真机验证**：本机没有可用的 `DEEPSEEK_API_KEY` / `QWEN_API_KEY`，多轮效果只经打桩单测验证；
+  真机要看的是"第二轮提问的提示词里确实带上了第一轮"（配好 key 后问一句相关追问即可）。
+- **记忆是进程内存态**：应用重启即清空、多实例之间不共享、无过期时间。
+  需要"重启不失忆 / 多实例共享"时替换 `ChatMemoryRepository` Bean 即可
+  （BOM 已管理 jdbc/redis/mongo/neo4j/cassandra/cosmos 六种仓储），`AiConfig` 已把该替换点隔离在一个方法里。
+- **窗口上限即成本上限**：`max-messages` 调大直接增加每轮对话的 token 费用（历史会被拼进每次请求）。
+- 未做：按会话维度（而非按用户）管理记忆、记忆内容脱敏、流式输出。

@@ -5,12 +5,19 @@ import request from '../utils/request'
 
 /**
  * AI 智能客服对话
- * userId 由调用方从 useAuthStore 获取后传入
+ * 不传任何身份参数：后端只认 Authorization 头里的 JWT（见 AiController#currentUserIdOrAnonymous），
+ * 请求体/查询串里的 userId 一律不生效 —— 因此这里刻意不再带 userId（曾经带过，是无效参数）
  */
-export function aiChat(data, userId = 0) {
-  return request.post('/public/ai/chat', data, {
-    params: { userId }
-  })
+export function aiChat(data) {
+  return request.post('/public/ai/chat', data)
+}
+
+/**
+ * 清空当前登录用户的对话记忆（需登录）
+ * 只清"多轮上下文"，不删除已落库的问答记录；匿名用户没有记忆，调用无意义
+ */
+export function clearChatMemory() {
+  return request.delete('/ai/chat/memory')
 }
 
 /** 获取知识库列表 */

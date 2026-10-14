@@ -85,7 +85,7 @@
 
 <script setup>
 import { ref, nextTick } from 'vue'
-import { aiChat } from '../../api/ai'
+import { aiChat, clearChatMemory } from '../../api/ai'
 import { useAuthStore } from '@/stores/useAuthStore'
 
 const authStore = useAuthStore()
@@ -110,10 +110,27 @@ function togglePanel() {
   isOpen.value = !isOpen.value
 }
 
-/** 新建会话 */
-function newSession() {
+/**
+ * 新建会话
+ * <p>
+ * 登录用户的对话记忆保存在服务端（按 userId 隔离，见 ChatServiceImpl#memoryConversationId），
+ * 因此只清空本地气泡并不等于"AI 忘了" —— 必须同时请求后端清空。
+ * 清理失败时如实提示：让用户以为已经忘了、实际还记着，比报错更糟。
+ */
+async function newSession() {
   sessionId.value = generateUUID()
   messages.value = []
+  if (authStore.userInfo?.userId) {
+    try {
+      await clearChatMemory()
+    } catch (e) {
+      messages.value.push({
+        role: 'assistant',
+        content: '已开启新会话，但服务端记忆清理失败，AI 可能仍记得上一轮内容。',
+        sources: []
+      })
+    }
+  }
 }
 
 /** 发送消息 */
@@ -129,7 +146,7 @@ async function sendMessage() {
     const res = await aiChat({
       question: text,
       sessionId: sessionId.value
-    }, authStore.userInfo?.userId || 0)
+    })
 
     messages.value.push({
       role: 'assistant',

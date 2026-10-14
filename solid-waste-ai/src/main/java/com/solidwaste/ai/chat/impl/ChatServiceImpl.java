@@ -10,7 +10,9 @@ import com.solidwaste.ai.mapper.AiConversationMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -38,12 +40,17 @@ import java.util.stream.Collectors;
  * <p>
  * <b>关键设计与约定</b>
  * <ul>
- *   <li><b>无状态、可并发</b>：本类不持有任何可变实例字段，三个依赖都是单例 Bean，
- *       因此可以被多个请求线程同时调用；对话上下文（历史消息）<b>不在内存中保留</b>，
- *       进程重启不影响后续对话。</li>
- *   <li><b>没有多轮记忆</b>：{@code sessionId} 只是落库时的分组标识，
- *       既没有 ChatMemory advisor，也没有把历史问答回填进提示词，
- *       因此每一轮提问都是<b>独立的一次 RAG</b>，"那它呢？"这类指代性问题无法被理解。</li>
+ *   <li><b>无状态、可并发</b>：本类不持有任何可变实例字段，依赖都是单例 Bean，
+ *       因此可以被多个请求线程同时调用。多轮上下文不放在本类里，而是由注入的
+ *       {@link ChatMemory} 按会话ID保存，本类只负责决定"挂不挂、用哪个会话ID"以及清除。</li>
+ *   <li><b>多轮记忆：只有登录用户有，且按 userId 隔离</b>：{@code userId > 0} 时按请求挂上
+ *       {@link MessageChatMemoryAdvisor}，会话ID由服务端拼成 {@code user:<userId>}；
+ *       匿名（{@code userId = 0}）<b>不挂</b>记忆 advisor，每一轮都是独立的一次 RAG。
+ *       <b>刻意不用前端传来的 {@code sessionId} 当记忆键</b> —— 该值由前端生成并写在请求体里，
+ *       任何人拿到同一个值就能读到那段历史；{@code sessionId} 只用于落库分组。
+ *       代价是同一用户的所有会话共享同一条记忆，因此"新建会话"必须调用
+ *       {@link #clearMemory(Long)} 才真的忘记（这也是该方法存在的唯一理由）。
+ *       记忆是内存实现，<b>进程重启即全部丢失</b>。</li>
  *   <li><b>检索范围由向量元数据决定</b>：{@code kb_id} 能作为过滤条件，
  *       是因为它已在 {@code AiConfig#vectorStore} 中注册为 numeric 元数据字段；
  *       引用来源能显示出文件名，也是因为 {@code filename} 被注册为 tag 字段。
@@ -96,6 +103,22 @@ public class ChatServiceImpl implements ChatService {
      * 因此不要为了本类的序列化需求去改全局 ObjectMapper 配置。
      */
     private final ObjectMapper objectMapper;
+    /**
+     * 对话记忆存储（进程内）—— 只用于 {@link #clearMemory(Long)}，"读写"由 advisor 负责
+     * <p>
+     * 与 {@link #chatMemoryAdvisor} 是<b>同一个 Bean</b>：advisor 由 {@code AiConfig#chatMemoryAdvisor}
+     * 用这个 {@code ChatMemory} 构造（容器里只有一个 {@code ChatMemory}），
+     * 因此"清掉的"与"对话时读写的"必然是同一份存储 —— 改动 {@code AiConfig} 时需保持该关系。
+     */
+    private final ChatMemory chatMemory;
+    /**
+     * 对话记忆 advisor —— 只对<b>登录用户</b>按请求挂载（见类注释）
+     * <p>
+     * 由 {@code AiConfig} 注册成 Bean 而不是放进 ChatClient 的默认 advisor：
+     * 它要求每次调用都带 {@code ChatMemory.CONVERSATION_ID} 参数，否则直接抛断言异常，
+     * 而匿名请求没有可信身份可作会话ID。
+     */
+    private final MessageChatMemoryAdvisor chatMemoryAdvisor;
 
     /**
      * 无法确定模型名时的落库占位值
@@ -104,6 +127,17 @@ public class ChatServiceImpl implements ChatService {
      * 与本次修复要消除的失真问题同类。{@code unknown} 是一个一眼能看出"没取到"的值。
      */
     private static final String UNKNOWN_MODEL = "unknown";
+
+    /**
+     * 记忆会话ID前缀 —— 最终形态为 {@code user:<userId>}
+     * <p>
+     * 前缀的意义不只是可读性：它让"记忆键"与"前端传来的 sessionId"在形态上就不可能相同，
+     * 避免日后有人图省事直接把 sessionId 传进来当记忆键（那会让任何人凭一个字符串读到别人的历史）。
+     * <p>
+     * 注意键里<b>只有 userId</b>，不含 sessionId：条目数因此天然有界（最多等于平台用户数），
+     * 不会因为前端每次刷新都换 sessionId 而在内存里无限堆积。
+     */
+    private static final String MEMORY_CONVERSATION_ID_PREFIX = "user:";
 
     /**
      * 固废管理领域专用系统提示词（注入到每次 LLM 调用的 system message 中）
@@ -150,8 +184,12 @@ public class ChatServiceImpl implements ChatService {
     /**
      * 执行 RAG 增强对话流程
      * <p>
-     * 完整流程：问题输入 → 构建过滤条件 → QuestionAnswerAdvisor 自动检索 →
-     * LLM 生成回答 → 提取引用来源 → 保存对话记录 → 返回结果
+     * 完整流程：问题输入 → 构建过滤条件 →（登录用户）注入历史消息 →
+     * QuestionAnswerAdvisor 自动检索 → LLM 生成回答 →（登录用户）回写本轮问答 →
+     * 提取引用来源 → 保存对话记录 → 返回结果
+     * <p>
+     * <b>记忆的读写都由 advisor 在 {@code call()} 内部完成</b>，本方法只负责按 {@code userId}
+     * 决定"挂不挂、用哪个会话ID"；记忆操作发生在进程内存里，失败与否本方法既不感知也不兜底。
      * <p>
      * 注意：本方法<b>同步阻塞</b>，一次调用至少要等待一次 Embedding 和一次对话生成，
      * 耗时通常在秒级，调用方需要准备足够的超时时间。
@@ -196,41 +234,45 @@ public class ChatServiceImpl implements ChatService {
                 ? "kb_id == " + request.getKbId()
                 : null;
 
-        // 2. 调用 ChatClient，QuestionAnswerAdvisor 自动完成 RAG 全流程：
-        //    问题向量化 → 向量库检索 Top-K → 上下文增强 → LLM 生成
-        //    分成两个分支只是因为"带过滤"与"不带过滤"的传参方式不同：
-        //    过滤条件通过 advisors 的 param 传入，advisor 内部再解析成向量库的过滤表达式
-        ChatResponse response;
+        // 2. 组装本次调用：QuestionAnswerAdvisor 是 ChatClient 的默认 advisor，
+        //    会自动完成 RAG 全流程 —— 问题向量化 → 向量库检索 Top-K → 上下文增强 → LLM 生成
+        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
+                .system(SYSTEM_PROMPT)
+                .user(question);
+
+        // 2a. 可选的知识库范围过滤：过滤条件通过 advisors 的 param 传入，
+        //     由 advisor 内部解析成向量库的过滤表达式。
+        //     FILTER_EXPRESSION 是 QuestionAnswerAdvisor 约定的上下文键名，不可改名
         if (filterExpr != null) {
-            // 带知识库范围过滤的 RAG 调用
-            // FILTER_EXPRESSION 是 QuestionAnswerAdvisor 约定的上下文键名，不可改名
-            response = chatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .user(question)
-                    .advisors(a -> a.param(QuestionAnswerAdvisor.FILTER_EXPRESSION, filterExpr))
-                    .call()
-                    .chatResponse();
-        } else {
-            // 无过滤条件的全局 RAG 调用
-            // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-K，
-            // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文；
-            // 相似度下限（rag.similarity-threshold）会把"不相关但恰好最近"的片段挡掉，
-            // 但跨领域强相关内容仍可能混入 —— 需要严格隔离时应传 kbId
-            response = chatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .user(question)
-                    .call()
-                    .chatResponse();
+            spec = spec.advisors(a -> a.param(QuestionAnswerAdvisor.FILTER_EXPRESSION, filterExpr));
+        }
+        // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-K，
+        // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文；
+        // 相似度下限（rag.similarity-threshold）会把"不相关但恰好最近"的片段挡掉，
+        // 但跨领域强相关内容仍可能混入 —— 需要严格隔离时应传 kbId
+
+        // 2b. 多轮记忆：只有登录用户才挂 advisor。会话ID由服务端按 userId 生成，
+        //     不使用前端传来的 sessionId（那个值可被冒用，见 memoryConversationId）。
+        //     ⚠️ 挂 advisor 与传 ConversationId 参数必须成对出现：
+        //     advisor 内部对该参数是硬断言（BaseChatMemoryAdvisor#getConversationId），
+        //     只挂不传会直接抛异常；反过来只传不挂则是无效参数（无人读取）。
+        String conversationId = memoryConversationId(userId);
+        if (conversationId != null) {
+            spec = spec.advisors(chatMemoryAdvisor)
+                    .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId));
         }
 
-        // 3. 从 ChatResponse 中提取 LLM 生成的回答文本
+        // 3. 发起调用 —— 走到这里才会真正产生 Embedding 与对话生成的费用
+        ChatResponse response = spec.call().chatResponse();
+
+        // 4. 从 ChatResponse 中提取 LLM 生成的回答文本
         //    getResult() 取第一个 Generation；若模型一个结果都没返回，这里会 NPE
         String answer = response.getResult().getOutput().getText();
 
-        // 4. 从元数据中提取知识库引用来源（用于前端展示引用标记）
+        // 5. 从元数据中提取知识库引用来源（用于前端展示引用标记）
         List<ChatResponseVO.SourceVO> sources = extractSources(response);
 
-        // 5. 保存对话记录到数据库（便于历史查询和分析）
+        // 6. 保存对话记录到数据库（便于历史查询和分析）
         //    这是"尽力而为"的留痕：回答已生成且已计费，但落库失败会中断本次返回，
         //    因此调用方不要假设"拿到回答就一定查得到记录"
         AiConversation conv = new AiConversation();
@@ -256,6 +298,56 @@ public class ChatServiceImpl implements ChatService {
                 .sources(sources)
                 .sessionId(request.getSessionId())
                 .build();
+    }
+
+    /**
+     * 清空某个用户的对话记忆（让 AI 忘记与该用户的先前对话）
+     * <p>
+     * <b>只清内存中的多轮上下文，不触碰 {@code t_ai_conversation} 里的历史记录</b>：
+     * 落库的问答是不可变留痕，清记忆与删历史是两件事。方法不调用任何外部 API，因此不产生费用。
+     * <p>
+     * 匿名（{@code userId} 为 null 或 0）一律<b>不做任何操作</b>并返回 false：
+     * 匿名访客本来就没有记忆；而且匿名请求可被任意发起，若能清"匿名记忆"就等于给了一个
+     * 无需登录的破坏性入口。负数同样拒绝（非法身份，宁可什么都不做）。
+     *
+     * @param userId 用户ID，需为正数
+     * @return 是否执行了清空；userId 非法时为 {@code false}
+     */
+    @Override
+    public boolean clearMemory(Long userId) {
+        String conversationId = memoryConversationId(userId);
+        if (conversationId == null) {
+            return false;
+        }
+        chatMemory.clear(conversationId);
+        // 不打印 conversationId 之外的任何内容：记忆里是用户的原始问答原文，不进日志
+        log.info("已清空对话记忆: userId={}", userId);
+        return true;
+    }
+
+    /**
+     * 计算某个用户的记忆会话ID（即"这段记忆归谁"）
+     * <p>
+     * <b>为什么键里是 userId 而不是前端传来的 sessionId</b>：
+     * {@code sessionId} 由前端生成、写在请求体里，服务端无法验证它属于谁。
+     * 若拿它当记忆键，任何人只要填上别人的 sessionId 就能让模型复述别人的对话内容 ——
+     * 这是把"多轮记忆"直接变成一个越权读接口。userId 来自 JWT（由
+     * {@code AiController#currentUserIdOrAnonymous} 解析），不可伪造。
+     * <p>
+     * <b>为什么键里不含 sessionId</b>：含了就会"每个会话一条记忆"，
+     * 而前端每次刷新页面都会换一个 sessionId，内存条目随刷新无限增长且没有回收机制。
+     * 只用 userId 则条目数天然有界（最多等于平台用户数）。代价是同一条记忆被该用户的所有会话共享，
+     * 需要"从零开始"时必须显式调用 {@link #clearMemory(Long)}。
+     *
+     * @param userId 用户ID
+     * @return 会话ID；{@code userId} 为 null、0 或负数（即匿名/非法身份）时返回 {@code null}，
+     *         表示"该请求不挂记忆"
+     */
+    private String memoryConversationId(Long userId) {
+        if (userId == null || userId <= 0) {
+            return null;
+        }
+        return MEMORY_CONVERSATION_ID_PREFIX + userId;
     }
 
     /**
