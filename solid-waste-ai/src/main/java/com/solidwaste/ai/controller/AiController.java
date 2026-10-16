@@ -7,6 +7,9 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.ai.memory.AiMemoryHandoverDTO;
+import com.solidwaste.ai.memory.AiMemoryHandoverVO;
+import com.solidwaste.ai.memory.AiMemoryTransferPort;
 import com.solidwaste.ai.quota.AiQuotaUsageService;
 import com.solidwaste.ai.quota.AiUsageReportVO;
 import com.solidwaste.common.RateLimitExceededException;
@@ -14,6 +17,7 @@ import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.common.util.RedisRateLimiter;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.util.StringUtils;
@@ -56,8 +60,8 @@ import java.util.UUID;
  *       由全局异常处理器映射为 <b>HTTP 429</b>，便于前端按状态码退避重试。</li>
  * </ul>
  * <p>
- * <b>使用时注意</b>：本控制器<b>不做任何参数校验</b>（无 {@code @Valid}），
- * 空问题、超大文件、不存在的 ID 都会被直接透传到 Service 层，
+ * <b>使用时注意</b>：除记忆转交接口（{@link #handoverMemory} 用 {@code @Valid} 校验"双方用户ID非空"）外，
+ * 本控制器<b>不做参数校验</b>，空问题、超大文件、不存在的 ID 都会被直接透传到 Service 层，
  * 参数层面的兜底需要在此处或 Service 层自行补足。
  */
 @RestController
@@ -122,6 +126,21 @@ public class AiController {
      * 它不会调整额度、也不会修改计量数据，纯粹是"让配额看得见"。
      */
     private final AiQuotaUsageService quotaUsageService;
+
+    /**
+     * 记忆转交端口（构造器注入）
+     * <p>
+     * 「把离职员工的历史对话记忆交给同企业同事」是一件<b>跨模块</b>的事：要判定双方同属一家企业
+     * （企业表）、确认操作人是该企业管理员（成员表），而 ai 模块看不到这两张表。
+     * 因此这里只依赖端口，实现位于 server 模块的
+     * {@code com.solidwaste.memory.AiMemoryTransferServiceImpl}
+     * —— 与 {@code AiQuotaPort} / {@code AiEnterpriseDirectoryPort} 完全同构。
+     * <p>
+     * <b>本类不做任何权限判断</b>：接口上的 {@code @PreAuthorize} 只保证"是登录的企业用户"，
+     * "必须是本企业管理员""双方必须同企业"这些真正关键的校验都在实现里做。
+     * 换掉本控制器（例如将来加一个内部调用入口）不会绕过它们。
+     */
+    private final AiMemoryTransferPort memoryTransferPort;
 
     /**
      * 解析调用方用户ID —— 优先取 JWT 身份，匿名访问时返回 0
@@ -217,6 +236,43 @@ public class AiController {
         // 此时绝不能"顺手清一个"，宁可返回 false 让调用方看到没生效
         Long userId = CurrentUserUtil.getUserIdOrNull();
         return Result.ok(chatService.clearMemory(userId));
+    }
+
+    /**
+     * 把某位同事的历史对话记忆转交给同企业的另一位同事（企业管理员）
+     * <p>
+     * <b>为什么需要它</b>：记忆按人私有（会话ID = {@code user:<userId>}），
+     * 员工离职后交接工作时，接手的人面对的是一段"没有前情"的新对话 ——
+     * 之前积累的上下文（问过什么、当时的结论）全部丢失。
+     * 转交是把这个上下文整体改挂到接手人名下，而不是复制（交出方不再拥有）。
+     * <p>
+     * <b>为什么不是"共享给同事"</b>：共享意味着两个人的提问会写进同一条记忆，
+     * 且彼此能看到对方的问题。产品决策是同企业内<b>显式转交</b>：
+     * 一次操作、有审计、归属唯一。
+     *
+     * <b>关键设计与约定</b>
+     * <ul>
+     *   <li><b>权限在 Service 层，不在注解里</b>：{@code @PreAuthorize} 只能表达"是企业用户"，
+     *       "必须是该企业管理员 + 双方必须同企业"需要查库，因此由
+     *       {@link AiMemoryTransferPort} 的实现判断并抛 403。
+     *       只有如此，将来新增其它调用入口（定时任务、内部接口）才不会绕过校验。</li>
+     *   <li><b>操作人身份来自 Token</b>：请求体只有"给谁、从谁"，没有操作人；
+     *       越权者无法把自己伪造成管理员。</li>
+     *   <li><b>匿名不可用</b>：与 {@code /public/ai/chat} 不同，本接口要求登录且属于企业
+     *       —— 记忆内容是当事人的对话记录，不允许匿名路径触碰。</li>
+     *   <li><b>movedMessages = 0 是成功</b>：交出方本来就没有记忆（新员工、从没提问）时同样返回成功，
+     *       前端应提示"该账号没有历史记忆"，而不是让管理员反复重试。</li>
+     * </ul>
+     *
+     * @param dto 交出方与接收方的用户ID（{@code @Valid} 保证两者非空；"不能转给自己""必须同企业"
+     *            在实现里判断，因为它们需要查询数据库才能给出有意义的错误提示）
+     * @return 转交结果：双方用户ID + 实际迁移的消息条数
+     */
+    @PreAuthorize("hasAnyRole('PRODUCER','DISPOSER')")
+    @PostMapping("/ai/memory/handover")
+    public Result<AiMemoryHandoverVO> handoverMemory(@Valid @RequestBody AiMemoryHandoverDTO dto) {
+        AiMemoryHandoverVO vo = memoryTransferPort.transferMemory(dto.getFromUserId(), dto.getToUserId());
+        return Result.ok("记忆已转交", vo);
     }
 
     /**

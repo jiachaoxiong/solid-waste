@@ -12,6 +12,8 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.enterprise.service.EnterpriseMemberService;
+import com.solidwaste.enterprise.vo.EnterpriseRef;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +24,6 @@ import java.time.ZoneId;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -36,10 +37,11 @@ import java.util.Set;
  * 与 {@code com.solidwaste.tool.StatisticsTools} 放在这里的理由完全一致。
  * <p>
  * <b>企业身份怎么来的</b>：不查 {@code t_user.enterprise_id}（该列运行时代码从不写，
- * 只有 seed 脚本手工 UPDATE 过，见下方"已知缺口"），而是按<b>角色</b>决定查哪张企业表：
- * {@code PRODUCER → t_producer_enterprise}、{@code DISPOSER → t_disposer_enterprise}，
- * 两张表都有真实的 {@code user_id}（企业资料保存时由服务端写入，不可被客户端伪造）。
- * 角色取自 JWT（{@link CurrentUserUtil#getRoleOrNull()}），同样不可伪造。
+ * 只有 seed 脚本手工 UPDATE 过），而是<b>委托企业模块的
+ * {@link EnterpriseMemberService#resolveEnterprise(Long)}</b> 做归属判定 ——
+ * 它先认企业归属账号（{@code t_producer_enterprise.user_id} /
+ * {@code t_disposer_enterprise.user_id}，由服务端在保存企业资料时写入，客户端无法伪造），
+ * 再回退到成员表 {@code t_enterprise_member}（同一家企业的多个员工账号）。
  *
  * <b>关键设计与约定</b>
  * <ul>
@@ -58,9 +60,6 @@ import java.util.Set;
  * <p>
  * <b>已知缺口（本批未做，需要产品决策）</b>：
  * <ul>
- *   <li>没有子账号体系 —— {@code t_user.enterprise_id} 从未被写入，所以非"企业主账号"的员工
- *       无法通过企业归属解析；本实现只能识别企业资料里 {@code user_id} 指向的那个账号。</li>
- *   <li>没有管理端查看用量的接口（数据已在 {@code t_ai_usage_monthly}，缺少展示入口）。</li>
  *   <li>embedding（知识库上传/重建向量）的用量不计入：它走的是另一条调用链，
  *       目前只覆盖对话。</li>
  * </ul>
@@ -93,6 +92,20 @@ public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPor
     @Value("${ai.quota.monthly-tokens:1000000}")
     private long monthlyTokens;
 
+    /**
+     * 企业成员与归属判定（唯一权威入口）
+     * <p>
+     * 把"用户 → 企业"的判定收敛到企业模块一处：归属账号优先、成员表回退。
+     * 本类只负责"按企业计量与拦截"，不重复实现归属规则 ——
+     * 两处各写一套的必然结果是某天出现"员工的用量记到了别家企业头上"这种查不出来的账目错误。
+     */
+    private final EnterpriseMemberService memberService;
+    /**
+     * 产生企业与处置企业 Mapper —— <b>只用于管理端报表反查企业名</b>（见 {@link #displayNames}）。
+     * <p>
+     * 注意它们<b>不再参与归属解析</b>：那件事已收敛到 {@link EnterpriseMemberService}，
+     * 两处各写一套的必然结果是某天出现"员工的用量记到了别家企业头上"这种查不出来的账目错误。
+     */
     private final ProducerEnterpriseMapper producerEnterpriseMapper;
     private final DisposerEnterpriseMapper disposerEnterpriseMapper;
     private final AiUsageMonthlyMapper usageMapper;
@@ -100,9 +113,9 @@ public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPor
     /**
      * 解析本次对话应归属的企业
      * <p>
-     * 只认 JWT 里的角色：产生企业账号查产生企业表，处置企业账号查处置企业表，
-     * 其余（管理员、未登录、角色为空）一律返回 null → 不计量。
-     * 这是刻意的：管理员是平台方，不该占用任何企业的额度。
+     * 只认 JWT 里的角色（{@link CurrentUserUtil#getRoleOrNull()}）：管理员是平台方，
+     * 不该占用任何企业的额度，因此直接返回 null → 不计量；匿名（Controller 用 0 表示）同理。
+     * 真正的归属判定交给 {@link EnterpriseMemberService}，本类只做角色过滤与类型转换。
      */
     @Override
     public AiEnterpriseRef resolve(Long userId) {
@@ -114,15 +127,19 @@ public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPor
             return null;
         }
         String role = CurrentUserUtil.getRoleOrNull();
-        if (AiEnterpriseRef.TYPE_PRODUCER.equals(role)) {
-            return firstEnterpriseOf(producerEnterpriseMapper, userId, AiEnterpriseRef.TYPE_PRODUCER);
+        if (!AiEnterpriseRef.TYPE_PRODUCER.equals(role) && !AiEnterpriseRef.TYPE_DISPOSER.equals(role)) {
+            // ADMIN 或角色缺失：平台自用，不计入任何企业额度
+            log.debug("当前身份没有可归属的企业，AI 用量不计量: userId={}, role={}", userId, role);
+            return null;
         }
-        if (AiEnterpriseRef.TYPE_DISPOSER.equals(role)) {
-            return firstEnterpriseOf(disposerEnterpriseMapper, userId, AiEnterpriseRef.TYPE_DISPOSER);
+        EnterpriseRef ref = memberService.resolveEnterprise(userId);
+        if (ref == null) {
+            // 账号已注册但还没完善企业资料、或既不是归属账号也不是任何企业的成员：
+            // 都属于正常状态，不计量即可（不是错误，因此不抛异常）
+            log.debug("账号尚未归属任何企业，AI 用量不计量: userId={}, role={}", userId, role);
+            return null;
         }
-        // ADMIN 或角色缺失：平台自用，不计入任何企业额度
-        log.debug("当前身份没有可归属的企业，AI 用量不计量: userId={}, role={}", userId, role);
-        return null;
+        return new AiEnterpriseRef(ref.enterpriseType(), ref.enterpriseId());
     }
 
     /**
@@ -204,9 +221,9 @@ public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPor
     /**
      * 批量反查企业名 —— 供管理端用量报表展示
      * <p>
-     * 放在本类而不是另开一个实现类：它与 {@link #resolve} 用的是同样两张企业表、
-     * 同一套身份规则（{@code user_id} 绑定、类型区分 id 空间），拆开只会把同样的
-     * 两个 Mapper 注入两遍，且两处的类型判断容易走偏。
+     * 放在本类而不是另开一个实现类：它用的是与配额同一套企业身份规则
+     * （类型区分 id 空间、按 id 批量查），拆开只会把同样的两个 Mapper 注入两遍，
+     * 且两处的类型判断容易走偏。
      * <p>
      * <b>查不到的企业不会出现在返回结果里</b>（企业已删除、或 ID 与类型不匹配），
      * 由调用方回退成占位文案 —— 在这里编一个假名字会让"企业已删"对管理员不可见。
@@ -255,40 +272,4 @@ public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPor
         return names;
     }
 
-    /**
-     * 按用户ID查企业并转成配额身份
-     * <p>
-     * 用 {@code selectList} 而不是 {@code selectOne}：后者在"一个账号关联了多家企业"
-     * 这种脏数据下会抛 {@code TooManyResultsException}，让一次普通的 AI 问答 500——
-     * 计量问题不该阻断业务。这里取第一条并留下 warn，让脏数据在日志里可见。
-     */
-    private AiEnterpriseRef firstEnterpriseOf(ProducerEnterpriseMapper mapper, Long userId, String type) {
-        List<ProducerEnterprise> list = mapper.selectList(
-                Wrappers.<ProducerEnterprise>lambdaQuery().eq(ProducerEnterprise::getUserId, userId));
-        if (list.isEmpty()) {
-            // 账号已注册但还没完善企业资料：属于正常状态，不计量即可
-            log.debug("账号尚未关联{}企业，AI 用量不计量: userId={}", type, userId);
-            return null;
-        }
-        if (list.size() > 1) {
-            log.warn("一个账号关联了多家{}企业，AI 配额只计入第一条: userId={}, count={}", type, userId, list.size());
-        }
-        return new AiEnterpriseRef(type, list.get(0).getId());
-    }
-
-    /**
-     * 处置企业版本（与产生企业版本逻辑完全对称，仅实体/类型不同）
-     */
-    private AiEnterpriseRef firstEnterpriseOf(DisposerEnterpriseMapper mapper, Long userId, String type) {
-        List<DisposerEnterprise> list = mapper.selectList(
-                Wrappers.<DisposerEnterprise>lambdaQuery().eq(DisposerEnterprise::getUserId, userId));
-        if (list.isEmpty()) {
-            log.debug("账号尚未关联{}企业，AI 用量不计量: userId={}", type, userId);
-            return null;
-        }
-        if (list.size() > 1) {
-            log.warn("一个账号关联了多家{}企业，AI 配额只计入第一条: userId={}, count={}", type, userId, list.size());
-        }
-        return new AiEnterpriseRef(type, list.get(0).getId());
-    }
 }

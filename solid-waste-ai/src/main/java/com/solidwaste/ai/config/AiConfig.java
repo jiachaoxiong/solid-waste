@@ -7,6 +7,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.ChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.document.DocumentTransformer;
@@ -339,25 +340,32 @@ public class AiConfig {
     }
 
     /**
-     * 对话记忆存储 —— 进程内、按会话ID隔离的消息窗口
+     * 对话记忆 —— 按会话ID隔离的消息窗口，消息<b>落库</b>（{@code t_ai_memory_message}）
      * <p>
      * 这是「AI 能不能记住上一轮」的唯一开关，由 {@link #chatMemoryAdvisor(ChatMemory)} 消费。
-     * 选用框架自带的 {@link MessageWindowChatMemory} + {@code InMemoryChatMemoryRepository}，
-     * 而不是自己写一个 Map 容器：两者都在<b>已引入</b>的 {@code spring-ai-model} 里
-     * （{@code ChatMemoryAutoConfiguration} 提供的也正是同样的一套），<b>不需要新增任何依赖</b>。
+     * 窗口长度仍由 {@code ai.memory.max-messages} 控制（默认 10 条 ≈ 最近 5 轮）；
+     * <b>窗口之外的旧消息不会被删除</b>，只是不拼进提示词 —— 它们仍留在库里可查、可被转交。
      * <p>
-     * <b>⚠️ 进程重启即清空</b>：这是内存实现，不是持久化记忆。要跨重启保留，只需把下面换成
-     * {@code JdbcChatMemoryRepository}（或 Redis/Mongo 等实现），调用方无需改动 ——
+     * <b>为什么从进程内存换成数据库</b>：内存版本重启即清空、多实例不共享，
+     * 而且无法实现「离职员工的记忆转交给同事」—— 转交本质上就是改写一份能被查到、能被改写的上下文。
+     * 因此这里注入 {@link com.solidwaste.ai.memory.MybatisChatMemoryRepository}
+     * （MyBatis 实现，见其 javadoc 里的取舍说明），而不是框架自带的
+     * {@code InMemoryChatMemoryRepository}；<b>调用方无需改动</b>，
      * {@code ChatServiceImpl} 只依赖 {@link ChatMemory} 抽象。
+     * <p>
+     * <b>⚠️ 读取上限与窗口长度是两个配置</b>：仓储一次最多读回
+     * {@code ai.memory.max-persisted} 条（默认 50），再由窗口截到 {@code max-messages} 条。
+     * 前者影响查询开销，后者影响 token 费用。
      * <p>
      * <b>⚠️ 与自动配置的关系</b>：1.1.6 的 {@code ChatMemoryAutoConfiguration#chatMemory}
      * 带 {@code @ConditionalOnMissingBean}，而用户配置先于自动配置注册，所以本 Bean 生效。
      * 注意这也意味着<b>删掉本方法不会报错</b>，只是窗口长度会悄悄变成框架默认的 20 条。
      */
     @Bean
-    public ChatMemory chatMemory() {
+    public ChatMemory chatMemory(ChatMemoryRepository chatMemoryRepository) {
         return MessageWindowChatMemory.builder()
                 .maxMessages(chatMemoryMaxMessages)
+                .chatMemoryRepository(chatMemoryRepository)
                 .build();
     }
 
@@ -379,8 +387,9 @@ public class AiConfig {
      * 即<b>最后</b>一条 user 消息，历史消息排在它之前，所以检索不会被历史带偏）；
      * 同时记忆里写入的是<b>未经检索增强的原始问题</b>，而不是拼了知识库片段的完整提示词。
      * <p>
-     * 说明：记忆内容以明文保存在进程内存中，无加密、无过期时间、重启即失，
-     * 只适用于"同一用户短时间内连续追问"这一场景。
+     * 说明：记忆内容以明文保存在 MySQL（{@code t_ai_memory_message}）中，无加密、无过期时间；
+     * 与内存版本的差别是<b>重启不再丢失</b>，且可以被一键清空、被企业管理员在<b>同企业内转交</b>
+     * （见 {@code com.solidwaste.ai.memory.AiMemoryTransferPort}）。
      */
     @Bean
     public MessageChatMemoryAdvisor chatMemoryAdvisor(ChatMemory chatMemory) {

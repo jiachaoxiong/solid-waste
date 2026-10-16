@@ -63,6 +63,17 @@ vi.mock('@/api/disposer', () => ({
 vi.mock('@/api/public', () => ({
   getWasteDetail: vi.fn(() => Promise.resolve({ data: {} }))
 }))
+/**
+ * 企业成员面板（MyEnterprise 页面内嵌）会在挂载时拉一次成员列表。
+ * 不打桩它虽然不会让本文件失败（面板自己 catch 了错误），但在 jsdom 里会真的发起一次
+ * 网络请求并打印 ECONNREFUSED 噪音 —— 本测试的契约是"页面发出去的 payload"，
+ * 与成员列表无关，因此这里直接桩成空列表。
+ */
+vi.mock('@/api/enterpriseMember', () => ({
+  getEnterpriseMembers: vi.fn(() => Promise.resolve({ data: [] })),
+  addEnterpriseMember: vi.fn(() => Promise.resolve({})),
+  disableEnterpriseMember: vi.fn(() => Promise.resolve({}))
+}))
 
 import {
   getEnterpriseInfo as getProducerInfo,

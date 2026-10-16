@@ -9,6 +9,8 @@ import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
+import com.solidwaste.enterprise.service.EnterpriseMemberService;
+import com.solidwaste.enterprise.vo.EnterpriseRef;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -51,7 +53,9 @@ import static org.mockito.Mockito.when;
  * 带 {@code ROLE_xxx} 权限的 Authentication —— <b>不 mock 静态工具类</b>，
  * 走的是与生产完全相同的读取路径（避免"测试里通过了、线上取不到角色"）。
  * <p>
- * <b>完全离线</b>：三个 Mapper 全部打桩，不连数据库、不产生任何费用。
+ * <b>完全离线</b>：成员服务与三个 Mapper 全部打桩，不连数据库、不产生任何费用。
+ * 注意"用户 → 企业"的归属规则本身不在这里测（它属于企业模块，
+ * 见 {@code EnterpriseMemberServiceImplTest}），本类只验证<b>配额层如何搬运与使用那个结果</b>。
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("AiQuotaServiceImpl 企业配额")
@@ -68,13 +72,16 @@ class AiQuotaServiceImplTest {
     private DisposerEnterpriseMapper disposerEnterpriseMapper;
 
     @Mock
+    private EnterpriseMemberService memberService;
+
+    @Mock
     private AiUsageMonthlyMapper usageMapper;
 
     private AiQuotaServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new AiQuotaServiceImpl(producerEnterpriseMapper, disposerEnterpriseMapper, usageMapper);
+        service = new AiQuotaServiceImpl(memberService, producerEnterpriseMapper, disposerEnterpriseMapper, usageMapper);
         ReflectionTestUtils.setField(service, "quotaEnabled", true);
         ReflectionTestUtils.setField(service, "monthlyTokens", MONTHLY_LIMIT);
     }
@@ -94,20 +101,6 @@ class AiQuotaServiceImplTest {
                 List.of(new SimpleGrantedAuthority("ROLE_" + role))));
     }
 
-    private ProducerEnterprise producerEnterprise() {
-        ProducerEnterprise enterprise = new ProducerEnterprise();
-        enterprise.setId(ENTERPRISE_ID);
-        enterprise.setUserId(USER_ID);
-        return enterprise;
-    }
-
-    private DisposerEnterprise disposerEnterprise() {
-        DisposerEnterprise enterprise = new DisposerEnterprise();
-        enterprise.setId(ENTERPRISE_ID);
-        enterprise.setUserId(USER_ID);
-        return enterprise;
-    }
-
     /** 构造一条"本月已用 prompt + completion"的计量行 */
     private AiUsageMonthly usageRow(long prompt, long completion) {
         AiUsageMonthly usage = new AiUsageMonthly();
@@ -124,8 +117,8 @@ class AiQuotaServiceImplTest {
         @DisplayName("产生企业账号 → PRODUCER + 企业ID")
         void shouldResolveProducerEnterprise() {
             loginAs("PRODUCER");
-            when(producerEnterpriseMapper.selectList(any(Wrapper.class)))
-                    .thenReturn(List.of(producerEnterprise()));
+            when(memberService.resolveEnterprise(USER_ID))
+                    .thenReturn(new EnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, ENTERPRISE_ID));
 
             AiEnterpriseRef ref = service.resolve(USER_ID);
 
@@ -140,16 +133,15 @@ class AiQuotaServiceImplTest {
         @DisplayName("处置企业账号 → DISPOSER + 企业ID（查的是处置企业表）")
         void shouldResolveDisposerEnterprise() {
             loginAs("DISPOSER");
-            when(disposerEnterpriseMapper.selectList(any(Wrapper.class)))
-                    .thenReturn(List.of(disposerEnterprise()));
+            when(memberService.resolveEnterprise(USER_ID))
+                    .thenReturn(new EnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, ENTERPRISE_ID));
 
             AiEnterpriseRef ref = service.resolve(USER_ID);
 
             assertThat(ref).isNotNull();
             assertThat(ref.type()).isEqualTo(AiEnterpriseRef.TYPE_DISPOSER);
             assertThat(ref.id()).isEqualTo(ENTERPRISE_ID);
-            // 两张企业表 id 空间独立 ⇒ 处置企业账号绝不能去查产生企业表
-            verify(producerEnterpriseMapper, never()).selectList(any(Wrapper.class));
+            // 类型必须原样保留：丢掉类型会让产生企业与处置企业的同号企业共用一个额度池
         }
 
         @Test
@@ -158,6 +150,8 @@ class AiQuotaServiceImplTest {
             loginAs("ADMIN");
 
             assertThat(service.resolve(USER_ID)).isNull();
+            // 管理员是平台方：连归属判定都不该发起，更不该占用任何企业的额度
+            verify(memberService, never()).resolveEnterprise(anyLong());
         }
 
         @Test
@@ -172,24 +166,25 @@ class AiQuotaServiceImplTest {
         @DisplayName("账号尚未完善企业资料 → 不计量，而不是报错")
         void shouldReturnNullWhenEnterpriseMissing() {
             loginAs("PRODUCER");
-            when(producerEnterpriseMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
+            when(memberService.resolveEnterprise(USER_ID)).thenReturn(null);
 
             assertThat(service.resolve(USER_ID)).isNull();
         }
 
         @Test
-        @DisplayName("脏数据：一个账号关联多家企业 → 取第一条且不抛异常")
-        void shouldTolerateMultipleEnterprises() {
+        @DisplayName("员工账号：由成员表回退解析出的企业同样计入配额")
+        void shouldResolveEnterpriseOfEmployee() {
             loginAs("PRODUCER");
-            ProducerEnterprise second = producerEnterprise();
-            second.setId(999L);
-            when(producerEnterpriseMapper.selectList(any(Wrapper.class)))
-                    .thenReturn(List.of(producerEnterprise(), second));
+            // 企业归属账号是别人，当前用户只是该企业的员工。
+            // 归属判定由 EnterpriseMemberService 完成，配额层必须照单全收 ——
+            // 若这里只认"企业主账号"，同一家企业多开几个员工账号就能把配额放大几倍
+            when(memberService.resolveEnterprise(USER_ID))
+                    .thenReturn(new EnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, ENTERPRISE_ID));
 
             AiEnterpriseRef ref = service.resolve(USER_ID);
 
-            // 换成 selectOne 这里会抛 TooManyResultsException，把一次普通问答变成 500
             assertThat(ref).isNotNull();
+            assertThat(ref.type()).isEqualTo(AiEnterpriseRef.TYPE_PRODUCER);
             assertThat(ref.id()).isEqualTo(ENTERPRISE_ID);
         }
 
@@ -200,7 +195,7 @@ class AiQuotaServiceImplTest {
             loginAs("PRODUCER");
 
             assertThat(service.resolve(USER_ID)).isNull();
-            verify(producerEnterpriseMapper, never()).selectList(any(Wrapper.class));
+            verify(memberService, never()).resolveEnterprise(anyLong());
         }
     }
 

@@ -77,3 +77,21 @@ export function deleteDocument(docId) {
 export function getAiUsage(month) {
   return request.get('/admin/ai-usage', { params: month ? { month } : {} })
 }
+
+/**
+ * 把一名员工的历史 AI 记忆转交给同企业的另一名员工（企业管理员操作）
+ *
+ * 为什么是"转交"而不是"共享"：记忆里会出现报价、产能、客户名等敏感内容，
+ * 默认按人私有；员工离职时唯一正确的做法是把记忆**移交**给接手人，
+ * 而不是让全企业都能翻看别人的对话。
+ *
+ * 返回的 `data.movedMessages` 是本次搬走的条数；**0 也是成功**
+ * （交出方本来就没有记忆），前端不要把它当成失败去提示。
+ *
+ * @param {{fromUserId: number, toUserId: number}} data
+ *   两个ID都必须来自**当前企业成员列表**：它们在服务端会被重新校验是否同企业，
+ *   前端只能选择、不能凭空构造。
+ */
+export function handoverMemory(data) {
+  return request.post('/ai/memory/handover', data)
+}

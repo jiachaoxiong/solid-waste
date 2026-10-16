@@ -6,6 +6,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -119,7 +120,9 @@ class AiConfigTest {
         // 刻意用与框架默认值（20）不同的数字，避免"恰好相等"造成的假通过
         ReflectionTestUtils.setField(config, "chatMemoryMaxMessages", 6);
 
-        ChatMemory memory = config.chatMemory();
+        // 窗口裁剪逻辑与存储介质无关，这里给一个内存仓储即可
+        // （生产用的是落库实现 MybatisChatMemoryRepository，另有用例单独覆盖）
+        ChatMemory memory = config.chatMemory(new InMemoryChatMemoryRepository());
         String conversationId = "user:1";
 
         memory.add(conversationId, new SystemMessage("系统提示词"));

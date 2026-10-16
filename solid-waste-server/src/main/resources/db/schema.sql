@@ -265,3 +265,58 @@ CREATE TABLE `t_ai_usage_monthly` (
     UNIQUE KEY `uk_ent_month` (`enterprise_type`, `enterprise_id`, `stat_month`),
     KEY `idx_stat_month` (`stat_month`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI用量月度计量(按企业)';
+
+-- 企业成员表（B 端：一家企业多个员工账号）
+-- 详见 migration/V7__add_enterprise_member_and_ai_memory.sql 的设计说明：
+--   * (enterprise_type, enterprise_id) 是二元组，产生企业与处置企业的 id 空间彼此独立；
+--   * 不写回 t_user.enterprise_id（历史遗留的弱关联，运行时从不写），归属一律查本表；
+--   * 停用用 status=0 而不是删行，保留审计轨迹。
+DROP TABLE IF EXISTS `t_enterprise_member`;
+CREATE TABLE `t_enterprise_member` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `enterprise_type` VARCHAR(20) NOT NULL COMMENT '企业类型(PRODUCER/DISPOSER)',
+    `enterprise_id` BIGINT NOT NULL COMMENT '企业ID(对应类型表的id)',
+    `user_id` BIGINT NOT NULL COMMENT '成员用户ID',
+    `member_role` VARCHAR(20) NOT NULL DEFAULT 'STAFF' COMMENT '成员角色(ADMIN/STAFF)',
+    `status` TINYINT NOT NULL DEFAULT 1 COMMENT '状态(1:正常/0:已停用)',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `created_by` BIGINT NULL COMMENT '创建人用户ID',
+    `updated_by` BIGINT NULL COMMENT '更新人用户ID',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_ent_user` (`enterprise_type`, `enterprise_id`, `user_id`),
+    KEY `idx_user_id` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='企业成员(一家企业多个员工账号)';
+
+-- AI 多轮记忆消息表（替代原进程内存实现）
+-- 详见 migration/V7__add_enterprise_member_and_ai_memory.sql 的设计说明：
+--   * conversation_id 当前为 'user:<userId>'，记忆按人私有；转交即整体改这个前缀；
+--   * 用自增 id 排序而非 create_time，避免同毫秒内的顺序不稳定；
+--   * 不做逻辑删除：记忆是流水，且删一行会让转交审计对不上账。
+DROP TABLE IF EXISTS `t_ai_memory_message`;
+CREATE TABLE `t_ai_memory_message` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `conversation_id` VARCHAR(64) NOT NULL COMMENT '会话ID(user:<userId>)',
+    `message_type` VARCHAR(20) NOT NULL COMMENT '消息类型(USER/ASSISTANT/SYSTEM/TOOL)',
+    `content` MEDIUMTEXT NOT NULL COMMENT '消息内容',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_conversation` (`conversation_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI多轮记忆消息(落库)';
+
+-- AI 记忆转交审计表
+-- 记忆里可能含企业经营数据，转交必须可回溯：who/when/from/to/多少条。
+DROP TABLE IF EXISTS `t_ai_memory_handover`;
+CREATE TABLE `t_ai_memory_handover` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `enterprise_type` VARCHAR(20) NOT NULL COMMENT '企业类型(PRODUCER/DISPOSER)',
+    `enterprise_id` BIGINT NOT NULL COMMENT '企业ID',
+    `from_user_id` BIGINT NOT NULL COMMENT '交出方用户ID',
+    `to_user_id` BIGINT NOT NULL COMMENT '接收方用户ID',
+    `moved_messages` INT NOT NULL DEFAULT 0 COMMENT '迁移的消息条数',
+    `operator_user_id` BIGINT NOT NULL COMMENT '操作人用户ID(企业管理员)',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_ent_time` (`enterprise_type`, `enterprise_id`, `create_time`),
+    KEY `idx_from_user` (`from_user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI记忆转交审计';

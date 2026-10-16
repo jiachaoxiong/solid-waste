@@ -7,6 +7,7 @@ import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.entity.AiConversation;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.memory.AiMemoryKeys;
 import com.solidwaste.ai.quota.AiEnterpriseRef;
 import com.solidwaste.ai.quota.AiQuotaPort;
 import lombok.RequiredArgsConstructor;
@@ -152,7 +153,10 @@ public class ChatServiceImpl implements ChatService {
      * 注意键里<b>只有 userId</b>，不含 sessionId：条目数因此天然有界（最多等于平台用户数），
      * 不会因为前端每次刷新都换 sessionId 而在内存里无限堆积。
      */
-    private static final String MEMORY_CONVERSATION_ID_PREFIX = "user:";
+    // 前缀的唯一定义在 AiMemoryKeys：记忆转交（server 模块的 AiMemoryTransferServiceImpl）
+    // 必须按同一规则改写会话ID，这里只做别名，避免两处各拼一遍 "user:" —— 那种重复一旦漂移，
+    // 转交会"成功"地一条都搬不走，且不报任何错
+    private static final String MEMORY_CONVERSATION_ID_PREFIX = AiMemoryKeys.USER_PREFIX;
 
     /**
      * 固废管理领域专用系统提示词（注入到每次 LLM 调用的 system message 中）
@@ -373,7 +377,7 @@ public class ChatServiceImpl implements ChatService {
         if (userId == null || userId <= 0) {
             return null;
         }
-        return MEMORY_CONVERSATION_ID_PREFIX + userId;
+        return AiMemoryKeys.ofUser(userId);
     }
 
     /**

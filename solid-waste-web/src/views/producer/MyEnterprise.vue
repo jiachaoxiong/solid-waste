@@ -73,6 +73,9 @@
         </el-form-item>
       </el-form>
     </el-card>
+
+    <!-- 企业成员与 AI 记忆转交（B 端：一家企业会有多个员工账号） -->
+    <EnterpriseMemberPanel />
   </div>
 </template>
 
@@ -87,6 +90,7 @@ import { ElMessage } from 'element-plus'
 import { getEnterpriseInfo, updateEnterprise } from '../../api/producer'
 import { useAuthStore } from '@/stores/useAuthStore'
 import PageHeader from '@/components/PageHeader.vue'
+import EnterpriseMemberPanel from '@/views/components/EnterpriseMemberPanel.vue'
 
 const authStore = useAuthStore()
 

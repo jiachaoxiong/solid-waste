@@ -694,7 +694,8 @@
 
 > 「一家企业未来会有多个员工账号。记忆应该按人私有、只允许手动『转交』；AI 的 token 费用是企业配额。」
 
-因此本轮只做**企业配额与用量计量**；「记忆按人私有 + 同企业内手动转交」属于后续阶段，尚未开工。
+因此本轮只做**企业配额与用量计量**；「记忆按人私有 + 同企业内手动转交」随后作为第 ② 阶段完成
+（见文末「企业成员与记忆落库 + 转交（2026-10-16）」一节）。
 
 ## 二、设计决策（含理由）
 
@@ -748,7 +749,8 @@
 - ✅ **`ON DUPLICATE KEY UPDATE` 已在真机 MySQL 5.7 验证**（2026-10-16，记录见下一节末尾）：
   该 SQL 原句连跑两次仍只有一行、`requests = 2`。注意验证的是 **SQL 语句本身**，
   "连问两轮真实对话"这条端到端路径仍未走过（需要配置真实 key 并启动后端）。
-- **「记忆按人私有 + 同企业内手动转交」尚未开工**：记忆目前仍按**登录用户**隔离，没有企业内的成员/转交概念。
+- **~~「记忆按人私有 + 同企业内手动转交」尚未开工~~（2026-10-16 已完成，见文末同名一节）**：
+  当时记忆只按**登录用户**隔离，没有企业内的成员/转交概念。
 - **~~没有管理端页面~~（2026-10-16 已补只读页面，见下一节）**：当时用量只能查表，额度只能改 `ai.quota.monthly-tokens` 并重启。
 - **并发下是软上限**：前置快照检查 + 事后累加，允许略微超出（精确配额需要分布式预留/回滚）。
 - **表里不存企业名快照**：企业改名或删除后，历史账单只剩 ID。
@@ -817,4 +819,72 @@
   迁移文件本身是 **UTF-8 无 BOM**（已按字节核对）。正确做法：`cmd /c "mysql ... < 文件"`（重定向，不经 PowerShell 管道）。
 - **报表是"按月取数 + 内存聚合"**：与统计模块同一口径，数据量大了要下推；
   当前是单月、单表、无 JOIN 的小查询，风险远低于统计模块。
-- **「记忆按人私有 + 同企业内手动转交」仍未开工**（下一阶段）。
+- **~~「记忆按人私有 + 同企业内手动转交」仍未开工~~（下一阶段）→ 2026-10-16 已完成，见下节。**
+
+---
+
+# 企业成员与记忆落库 + 转交（2026-10-16）
+
+第 ① 阶段只做完"企业配额"。本节收尾第 ② 阶段：**记忆按人私有 + 同企业内手动转交**。
+
+## 一、做了什么
+
+| 能力 | 落地 |
+| --- | --- |
+| 一家企业多个员工账号 | 新表 `t_enterprise_member`（`enterprise_type` + `enterprise_id` + `user_id` + `member_role` + `status`，唯一键 `(类型, 企业ID, 用户ID)`）；企业管理员在「企业信息」页自助增删成员 |
+| 记忆落库 | 新表 `t_ai_memory_message`（`conversation_id` + `message_type` + `content`）；`MybatisChatMemoryRepository` 实现 Spring AI 的 `ChatMemoryRepository`，替换原来的 `InMemoryChatMemoryRepository` |
+| 手动转交 | 新表 `t_ai_memory_handover`（审计）；`POST /api/ai/memory/handover`（仅企业管理员），转交后交出方记忆立即清空 |
+
+## 二、关键设计决策（含理由）
+
+| 决策 | 做法 | 理由 |
+| --- | --- | --- |
+| 企业身份的"唯一答案" | `resolveEnterprise(userId)`：先 `t_producer_enterprise.user_id`、再 `t_disposer_enterprise.user_id`、最后成员表（`status=1`） | 归属账号是**隐式超级管理员**，成员是附加的；三处都查不到 = 这个人没有企业（不计量、也不能管成员） |
+| 企业身份必须带类型 | 一律用 `(企业类型, 企业ID)` 二元组（`AiEnterpriseRef` / `EnterpriseRef`） | 两张企业表 id 空间彼此独立，只带 id 会让"产生企业 1"与"处置企业 1"共用配额、互通成员 |
+| 成员管理放企业模块，跨模块查用户用端口 | `UserDirectoryPort`（接口在 enterprise）+ `UserDirectoryPortImpl`（实现在 server，注入 `UserMapper`） | enterprise 模块依赖只有 common，看不到 auth；server 是唯一同时看得见两边的模块（与 `AiQuotaPort` 同一套路） |
+| 只有企业管理员能动成员与转交 | `isAdmin(userId)`：归属账号 或 `member_role=ADMIN` 且 `status=1` | 成员增删与记忆转交都会改变"谁能看到谁的对话"，属于管理动作 |
+| 转交是**整段移交** | 交出方 `conversation_id` → 接收方，交出方随即清空 | 转交动机是"员工离职、账号要停用"；按条挑会让"记忆完整性"变成需要人工判断的问题 |
+| 记忆窗口与保留量分开 | 喂模型的是最近 `ai.memory.max-messages`(10) 条；库里每会话最多 `ai.memory.max-persisted`(50) 条 | 窗口是**成本与效果**取舍，保留量是**可追溯**取舍，两者不该共用一个配置 |
+| 记忆键由服务端拼 | `user:<userId>`（`ChatServiceImpl` 内常量） | 前端传 `sessionId` 等于把"读谁的记忆"交给客户端 |
+
+## 三、验证（可复现）
+
+- 后端全量：**396 个用例 / 0 失败**（`mvn -o -B test`；此前 329）。
+- 前端全量：**160 个用例 / 16 个文件全绿**（`vitest run`；此前 153）。
+- 新增单测：`EnterpriseMemberServiceImplTest`（29 例：归属解析 / 管理员判定 / 成员列表 / 添加 / 停用）、
+  `MybatisChatMemoryRepositoryTest`（12 例：倒序反转、未知类型跳过、`saveAll` 整体替换、空键不落库）、
+  `AiMemoryTransferServiceImplTest`（9 例）、`AiControllerTest$MemoryHandoverApi`（4 例，含越权与参数校验）、
+  `EnterpriseMemberPanel.test.js`（7 例，含员工账号 403 时"收起功能而不报错"）。
+- 反事实（把修复回退后测试必须失败，实测失败数 / 该组总数；每条回退后均按 SHA256 校验已还原）：
+  1. `MybatisChatMemoryRepository.saveAll` 去掉 `deleteByConversationId` → 「整体替换」组 **2/12 失败**；
+  2. `findByConversationId` 去掉反转 → 顺序相关用例 **2/12 失败**；
+  3. `EnterpriseMemberServiceImpl.isAdmin` 直接 `return true` → 越权相关用例 **4 失败 + 4 错误 / 29**；
+  4. `validateCandidate` 去掉"已属于其它企业"判断 → 跨企业重复归属 **2/29 失败**。
+
+## 四、还没做的（诚实清单）
+
+- **停用成员没有"启用"接口**：停用只是数据状态（`status=0`），界面上要恢复只能重新添加；
+  且"移除"**不清空**该账号的私有记忆。
+- **转交全量且不可逆**：不支持按时间/条数挑选，也不支持转回（审计表只记录"发生了这件事"）。
+- **V7 尚未在真机库执行**：本机开发库 `flyway_schema_history` 最新是 V4，下次启动后端才会跑 V5/V6/V7。
+- **前端无真机界面验证**：只有编译级验证 + 单测，浏览器里点一遍看排版仍需人工过一遍。
+- **记忆窗口不做摘要压缩**：长对话的早期上下文被直接丢弃，而不是"总结后保留"。
+- **`t_user.enterprise_id` 依然是死列**：本次没动它（企业归属改走企业表 + 成员表）——
+  要么后续真正用起来，要么应删掉，留着会误导后来人以为它是权威字段。
+
+## 五、踩坑记录（工具链/框架，不是业务缺陷）
+
+- **Element Plus 的 `el-input` 是 `inheritAttrs:false` + `v-bind="$attrs"`**：`data-test` 会落在**内层 `<input>`** 上，
+  测试里写 `wrapper.find('[data-test=x] input')` 只会得到空 wrapper（`Cannot call setValue on an empty DOMWrapper`）；
+  正确写法是 `wrapper.find('input[data-test=x]')`。
+- **MyBatis-Plus 的 `insert` 有重载**（`insert(T)` / `insert(Collection<T>)`）：测试里 `verify(mapper).insert(any())`
+  会编译失败（「对 insert 的引用不明确」），必须写 `insert(any(AiMemoryMessage.class))`。
+- **Java 字符串里的中文引号**：`@DisplayName("…「…」…")` 不要嵌半角双引号，否则报「需要 ')'」。
+- **子代理会话没有提权能力，但 vitest 仍可在沙箱内跑起来**：命令行 `vitest` 必死 —— vite 5 用 esbuild
+  打包 `vitest.config.js`（`bundleConfigFile`），而 esbuild 的异步 `build()` 只能 `child_process.spawn`，
+  沙箱直接 `EPERM`（v5 没有 `configLoader` 逃生门）。可行配方是**程序化启动并完全绕过配置文件**：
+  `startVitest('test', files, { root, config:false, environment:'happy-dom', globals:true,
+  include:['src/**/__tests__/**/*.test.js'] }, { configFile:false, plugins:[vue()],
+  cacheDir:<TEMP 目录>, resolve:{ preserveSymlinks:true, alias:{'@':src} } })` ——
+  `preserveSymlinks` 跳过 realpath 里的 `net use` 子进程、`cacheDir` 避开 `node_modules` 写入，两者缺一不可。
+  （本项目里更省事的做法仍是**提权后**直接 `node node_modules/vitest/vitest.mjs run`。）

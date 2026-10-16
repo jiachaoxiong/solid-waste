@@ -17,7 +17,7 @@
 | **处置企业** | 工作台、企业信息维护、再生产品管理、固废市场接单、提交处置方案（含申报运输里程）、处置订单与进度、运输路线 |
 | **平台管理员** | 数据大屏（5 个真实统计接口）、企业入驻审核、固废分类管理、AI 知识库管理 |
 | **公开门户** | 平台首页与数据概览、固废列表/详情（无需登录） |
-| **AI 能力** | 知识库问答（Redis Stack 向量库 + 引用来源）+ **平台数据问答**（function calling 调用统计接口）+ **登录用户多轮记忆**（按 `userId` 隔离、进程内存、可在界面上一键清空）+ **企业级 token 配额**（按 `(企业类型, 企业ID)` 月度计量，管理端「AI 用量」页可按月查看明细与汇总，只读）；向量写入后回读验证，支持一键「重建向量」 |
+| **AI 能力** | 知识库问答（Redis Stack 向量库 + 引用来源）+ **平台数据问答**（function calling 调用统计接口）+ **登录用户多轮记忆**（按 `userId` 隔离、**落库到 MySQL**、可在界面上一键清空）+ **企业成员与记忆转交**（一家企业多个员工账号，管理员可把离职员工的私有记忆整段转交给同企业另一员工）+ **企业级 token 配额**（按 `(企业类型, 企业ID)` 月度计量，管理端「AI 用量」页可按月查看明细与汇总，只读）；向量写入后回读验证，支持一键「重建向量」 |
 
 ## 二、技术栈
 
@@ -79,7 +79,7 @@ CREATE DATABASE solid_waste DEFAULT CHARACTER SET utf8mb4;
 ```
 
 > **表结构与分类字典无需手工导入**：首次启动时 Flyway 会自动执行
-> `V1__baseline_schema_and_seed.sql`（全量表结构 + 25 条固废分类）以及后续增量迁移 `V2`~`V5`。
+> `V1__baseline_schema_and_seed.sql`（全量表结构 + 25 条固废分类）以及后续增量迁移 `V2`~`V7`。
 >
 > **演示数据需要另外导入（可选）**：`db/seed.sql` 提供企业 / 固废 / 订单的模拟数据。
 > ⚠️ 该脚本开头会**清空业务表**（仅保留 `admin` 与 `zhangsan` 账号），请勿在生产库执行：
@@ -149,10 +149,10 @@ pnpm dev          # http://localhost:3000，/api 已代理到 8080
 ## 五、测试
 
 ```bash
-# 后端：329 个用例（JUnit 5 + Mockito + AssertJ）
+# 后端：396 个用例（JUnit 5 + Mockito + AssertJ）
 ./mvnw test
 
-# 前端：153 个用例（Vitest + @vue/test-utils）
+# 前端：160 个用例（Vitest + @vue/test-utils）
 cd solid-waste-web && pnpm test
 ```
 
@@ -171,6 +171,7 @@ cd solid-waste-web && pnpm test
 | `V4__add_declared_distance.sql` | 处置企业**申报运输里程**（`t_disposal_order.declared_distance`） |
 | `V5__add_ai_usage_monthly.sql` | **AI 用量月度计量**（`t_ai_usage_monthly`，唯一键 `(企业类型, 企业ID, 月份)`） |
 | `V6__add_ai_usage_month_index.sql` | 为 `t_ai_usage_monthly.stat_month` 补索引（管理端月度报表按它单条件查） |
+| `V7__add_enterprise_member_and_ai_memory.sql` | **企业成员**（`t_enterprise_member`）+ **记忆落库**（`t_ai_memory_message`，键为 `user:<userId>`）+ **记忆转交审计**（`t_ai_memory_handover`） |
 
 另有两个**非迁移**脚本（需手工执行，不参与 Flyway）：`db/data.sql`（初始化管理员账号与固废分类）、
 `db/seed.sql`（完整业务演示数据，执行前会清空业务表）。
@@ -207,11 +208,13 @@ cd solid-waste-web && pnpm test
 9. **向量库必须持久化**：向量丢失不会报错——MySQL 里的文档仍显示"已完成"。
    系统在写入后会**回读验证**（查不到记 `status=3 向量未生效`），并可在管理端一键「重建向量」；
    但仍**没有周期性对账**，重建需要手工触发（见 `docker-compose.yml` 中 redis-stack 的 `--appendonly yes`）。
-10. **AI 只有「登录用户」有多轮记忆，且是进程内存态**：登录用户按 `userId` 记住最近 10 条消息
-    （`ai.memory.max-messages`，≈5 轮），匿名访客每一轮仍是独立 RAG —— 匿名接口无法验证 `sessionId`
-    归属，拿它当记忆键就等于开放「读别人的对话」。记忆**不落库、重启即清空、多实例不共享**
-    （换一个 `ChatMemoryRepository` Bean 即可持久化）。另外仍**无流式输出**：回答一次性返回，
-    首字节等待明显；LLM 调用也没有显式超时/重试。
+10. **AI 记忆已落库到 MySQL，但"谁看得见"取决于企业成员关系**：登录用户按 `userId` 记住最近 10 条消息
+    （`ai.memory.max-messages`，≈5 轮），窗口之外的历史仍保留在 `t_ai_memory_message` 里
+    （每会话最多 `ai.memory.max-persisted`=50 条 —— 语义是"不再喂给模型"，而不是删除），
+    记忆键是服务端拼的 `user:<userId>`，**不接受前端传的 `sessionId`**；匿名访客每一轮仍是独立 RAG
+    （匿名接口无法验证 `sessionId` 归属，拿它当记忆键就等于开放「读别人的对话」）。
+    记忆**重启不丢、多实例可共享**，但仍有两点遗留：**无流式输出**（回答一次性返回，首字节等待明显），
+    LLM 调用也没有显式超时/重试；窗口用满后**不做摘要压缩**，长对话的早期上下文会被直接丢掉。
 11. **AI 用量按「企业」计量，但配额是软上限**：登录用户提问时按 JWT 里的角色定位企业
     （`t_producer_enterprise` / `t_disposer_enterprise`，用 `(类型, 企业ID)` 二元组，因为两张表
     的 id 空间彼此独立），当月 token 用量记在 `t_ai_usage_monthly`；`ai.quota.monthly-tokens`
@@ -220,6 +223,13 @@ cd solid-waste-web && pnpm test
     ③ **匿名访客与管理员不计量也不拦截**（匿名仍只受 IP 限流保护）。
 12. **知识库文档的向量化是同步的**：上传接口会等 Tika 解析 + 多次 Embedding + 回读验证全部完成
     （前端对上传/重建单独放宽了超时），文档较多时建议一次少传几篇。
+13. **企业成员与记忆转交的边界**：`t_enterprise_member` 让一家企业可以有多个员工账号
+    （产废与处置各自独立，成员角色分 `ADMIN`/`STAFF`，归属账号是隐式的超级管理员、不可被停用），
+    由企业管理员在「企业信息」页自助增删；记忆**默认按人私有**，只有管理员能把某位员工的历史记忆
+    **整段转交**给同企业另一名员工（`POST /api/ai/memory/handover`，转交后交出方记忆立即清空，
+    并向 `t_ai_memory_handover` 写审计）。三个已知边界：① **停用成员没有"启用"接口**
+    （停用只是数据状态，界面上只能重新添加）；② 转交是**全量**的，不支持按时间/条数挑选，也不支持转回；
+    ③ 跨企业转移只能"先停用再添加"，而停用**不会**清空该账号的私有记忆。
 
 ## 九、免责声明
 

@@ -8,6 +8,9 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.ai.memory.AiMemoryHandoverDTO;
+import com.solidwaste.ai.memory.AiMemoryHandoverVO;
+import com.solidwaste.ai.memory.AiMemoryTransferPort;
 import com.solidwaste.ai.quota.AiQuotaUsageService;
 import com.solidwaste.ai.quota.AiUsageMonthlyVO;
 import com.solidwaste.ai.quota.AiUsageReportVO;
@@ -76,6 +79,13 @@ class AiControllerTest {
     /** AI 用量查询服务的 Mock —— 报表数据由它提供，本类只管接口契约 */
     @Mock
     private AiQuotaUsageService quotaUsageService;
+
+    /**
+     * 记忆转交端口 Mock —— 真正的权限判定（企业管理员 + 双方同企业）在它的实现里，
+     * 本类只验证"接口把参数原样交给端口、把结果与业务码原样透出"。
+     */
+    @Mock
+    private AiMemoryTransferPort memoryTransferPort;
 
     /** 被测试的 AiController —— 注入 Mock 服务 */
     @InjectMocks
@@ -522,6 +532,108 @@ class AiControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(400))
                     .andExpect(jsonPath("$.message").value("月份格式必须是 yyyy-MM（例如 2026-07），当前值：2026-13"));
+        }
+    }
+
+    @Nested
+    @DisplayName("记忆转交")
+    class MemoryHandoverApi {
+
+        /** 构造请求体：交出方 8 → 接收方 9 */
+        private AiMemoryHandoverDTO request(Long from, Long to) {
+            AiMemoryHandoverDTO dto = new AiMemoryHandoverDTO();
+            dto.setFromUserId(from);
+            dto.setToUserId(to);
+            return dto;
+        }
+
+        private AiMemoryHandoverVO result(int moved) {
+            AiMemoryHandoverVO vo = new AiMemoryHandoverVO();
+            vo.setFromUserId(8L);
+            vo.setToUserId(9L);
+            vo.setMovedMessages(moved);
+            return vo;
+        }
+
+        /**
+         * 测试：正常转交
+         * <p>
+         * 控制器只做参数搬运：请求体里只有"从谁给谁"，<b>没有操作人字段</b> ——
+         * 操作人由端口实现从 Token 读取，因此越权者无法把自己伪造成管理员。
+         */
+        @Test
+        @DisplayName("记忆转交 - POST /api/ai/memory/handover 原样透出迁移条数")
+        void shouldHandoverMemory() throws Exception {
+            when(memoryTransferPort.transferMemory(8L, 9L)).thenReturn(result(12));
+
+            mockMvc.perform(post("/api/ai/memory/handover")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request(8L, 9L))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value("记忆已转交"))
+                    .andExpect(jsonPath("$.data.fromUserId").value(8))
+                    .andExpect(jsonPath("$.data.toUserId").value(9))
+                    .andExpect(jsonPath("$.data.movedMessages").value(12));
+
+            verify(memoryTransferPort, times(1)).transferMemory(8L, 9L);
+        }
+
+        /**
+         * 测试：交出方没有记忆（0 条）
+         * <p>
+         * 0 条是<b>成功</b>而不是失败：新员工、从没提问过的账号都会是 0。
+         * 若把它当失败，管理员会反复重试并留下多条无意义的审计记录。
+         */
+        @Test
+        @DisplayName("记忆转交 - 交出方没有记忆时仍返回成功（0 条）")
+        void shouldTreatZeroMovedAsSuccess() throws Exception {
+            when(memoryTransferPort.transferMemory(8L, 9L)).thenReturn(result(0));
+
+            mockMvc.perform(post("/api/ai/memory/handover")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request(8L, 9L))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.movedMessages").value(0));
+        }
+
+        /**
+         * 测试：权限不足（非企业管理员 / 跨企业）
+         * <p>
+         * 与全项目约定一致：业务异常走 <b>HTTP 200 + 业务码 403</b>，
+         * 前端按 code 提示"请联系企业管理员"，而不是被当成 500。
+         */
+        @Test
+        @DisplayName("记忆转交 - 非企业管理员时返回业务码 403（HTTP 仍 200）")
+        void shouldReportForbiddenAsBusinessCode() throws Exception {
+            when(memoryTransferPort.transferMemory(8L, 9L))
+                    .thenThrow(new BusinessException(403, "只有企业管理员可以转交记忆"));
+
+            mockMvc.perform(post("/api/ai/memory/handover")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request(8L, 9L))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(403))
+                    .andExpect(jsonPath("$.message").value("只有企业管理员可以转交记忆"));
+        }
+
+        /**
+         * 测试：缺少接收方
+         * <p>
+         * {@code @Valid} 在进入方法体前拦截：缺参数必须报错，
+         * 而不是被当成"转给 null"去拼一条 {@code user:null} 的会话ID
+         * （那会让这次"转交"静默地什么也不做、却写出一条审计）。
+         */
+        @Test
+        @DisplayName("记忆转交 - 缺少 toUserId 时被参数校验拦截，不触碰端口")
+        void shouldRejectMissingToUser() throws Exception {
+            mockMvc.perform(post("/api/ai/memory/handover")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request(8L, null))))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(memoryTransferPort);
         }
     }
 }
