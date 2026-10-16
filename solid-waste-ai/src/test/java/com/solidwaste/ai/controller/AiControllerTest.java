@@ -8,6 +8,9 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.ai.quota.AiQuotaUsageService;
+import com.solidwaste.ai.quota.AiUsageMonthlyVO;
+import com.solidwaste.ai.quota.AiUsageReportVO;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.GlobalExceptionHandler;
 import com.solidwaste.common.util.RedisRateLimiter;
@@ -69,6 +72,10 @@ class AiControllerTest {
     /** 限流器 Mock —— 默认放行，限流用例单独覆盖 */
     @Mock
     private RedisRateLimiter rateLimiter;
+
+    /** AI 用量查询服务的 Mock —— 报表数据由它提供，本类只管接口契约 */
+    @Mock
+    private AiQuotaUsageService quotaUsageService;
 
     /** 被测试的 AiController —— 注入 Mock 服务 */
     @InjectMocks
@@ -421,6 +428,100 @@ class AiControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(500))
                     .andExpect(jsonPath("$.message").value("知识库不存在"));
+        }
+    }
+
+    @Nested
+    @DisplayName("AI 用量查询")
+    class AiUsageApi {
+
+        /**
+         * 构造一份与真实形态一致的报表：两家企业（产生企业 2 / 处置企业 9），
+         * 合计 665 token / 6 次请求
+         */
+        private AiUsageReportVO report() {
+            return AiUsageReportVO.builder()
+                    .month("2026-07")
+                    .enterprises(2)
+                    .promptTokens(410L)
+                    .completionTokens(255L)
+                    .totalTokens(665L)
+                    .requests(6L)
+                    .items(List.of(
+                            AiUsageMonthlyVO.builder()
+                                    .enterpriseType("PRODUCER").enterpriseId(2L).enterpriseName("丙产生企业")
+                                    .statMonth("2026-07").promptTokens(300L).completionTokens(200L)
+                                    .totalTokens(500L).requests(3L)
+                                    .build(),
+                            AiUsageMonthlyVO.builder()
+                                    .enterpriseType("DISPOSER").enterpriseId(9L).enterpriseName("乙处置企业")
+                                    .statMonth("2026-07").promptTokens(10L).completionTokens(5L)
+                                    .totalTokens(15L).requests(1L)
+                                    .build()))
+                    .build();
+        }
+
+        /**
+         * 测试：正常查询用量
+         * <p>
+         * 明细顺序必须原样透出（服务层已按合计 token 倒序），控制器不得重排 ——
+         * 管理员看到的顺序就是"谁在花钱"的顺序。
+         */
+        @Test
+        @DisplayName("查询用量 - GET /api/admin/ai-usage 返回逐企业明细与汇总")
+        void shouldReturnUsageReport() throws Exception {
+            when(quotaUsageService.monthlyReport("2026-07")).thenReturn(report());
+
+            mockMvc.perform(get("/api/admin/ai-usage").param("month", "2026-07"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.month").value("2026-07"))
+                    .andExpect(jsonPath("$.data.enterprises").value(2))
+                    .andExpect(jsonPath("$.data.totalTokens").value(665))
+                    .andExpect(jsonPath("$.data.requests").value(6))
+                    // 明细按用量倒序：产生企业 2（500）在前，处置企业 9（15）在后
+                    .andExpect(jsonPath("$.data.items[0].enterpriseType").value("PRODUCER"))
+                    .andExpect(jsonPath("$.data.items[0].enterpriseName").value("丙产生企业"))
+                    .andExpect(jsonPath("$.data.items[0].totalTokens").value(500))
+                    .andExpect(jsonPath("$.data.items[1].enterpriseType").value("DISPOSER"))
+                    .andExpect(jsonPath("$.data.items[1].totalTokens").value(15));
+        }
+
+        /**
+         * 测试：不传月份
+         * <p>
+         * 月份是可选参数（不传 = 当前月，由服务层用 Asia/Shanghai 计算）。
+         * 控制器必须原样传 null，不能自己拼一个"当前月" —— 否则时区口径会出现两个版本。
+         */
+        @Test
+        @DisplayName("查询用量 - 不传月份时把 null 交给服务层，不自行拼月份")
+        void shouldPassNullMonthThrough() throws Exception {
+            when(quotaUsageService.monthlyReport(null)).thenReturn(report());
+
+            mockMvc.perform(get("/api/admin/ai-usage"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.month").value("2026-07"));
+
+            verify(quotaUsageService).monthlyReport(null);
+        }
+
+        /**
+         * 测试：月份格式非法
+         * <p>
+         * 与其它业务异常一致：HTTP 200 + 业务错误码，前端据此提示，
+         * 不能因为入参写错就变成 500。
+         */
+        @Test
+        @DisplayName("查询用量 - 月份非法时返回业务错误码，不静默按当前月处理")
+        void shouldReportBusinessErrorOnBadMonth() throws Exception {
+            when(quotaUsageService.monthlyReport("2026-13"))
+                    .thenThrow(new BusinessException(400, "月份格式必须是 yyyy-MM（例如 2026-07），当前值：2026-13"));
+
+            mockMvc.perform(get("/api/admin/ai-usage").param("month", "2026-13"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(400))
+                    .andExpect(jsonPath("$.message").value("月份格式必须是 yyyy-MM（例如 2026-07），当前值：2026-13"));
         }
     }
 }

@@ -67,3 +67,13 @@ export function getDocumentList(kbId) {
 export function deleteDocument(docId) {
   return request.delete(`/admin/knowledge-base/document/${docId}`)
 }
+
+/**
+ * 查询某个月的企业 AI 用量（管理员接口，只读）
+ * 按企业统计、不按账号：同一家企业下的多个员工会合并成一行 —— 这正是"多开账号绕不过配额"的体现
+ * @param {string} [month] 统计月份 'yyyy-MM'；不传时由后端取当前月
+ *   （后端口径是 Asia/Shanghai，不是浏览器时区；响应里的 data.month 才是真正生效的月份）
+ */
+export function getAiUsage(month) {
+  return request.get('/admin/ai-usage', { params: month ? { month } : {} })
+}

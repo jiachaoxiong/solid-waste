@@ -3,6 +3,7 @@ package com.solidwaste.quota;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.solidwaste.ai.entity.AiUsageMonthly;
 import com.solidwaste.ai.mapper.AiUsageMonthlyMapper;
+import com.solidwaste.ai.quota.AiEnterpriseDirectoryPort;
 import com.solidwaste.ai.quota.AiEnterpriseRef;
 import com.solidwaste.ai.quota.AiQuotaPort;
 import com.solidwaste.common.BusinessException;
@@ -18,7 +19,12 @@ import org.springframework.stereotype.Service;
 
 import java.time.YearMonth;
 import java.time.ZoneId;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * AI 计费与配额端口实现 —— 按企业计量 token 用量并在超限时拦截
@@ -64,7 +70,7 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class AiQuotaServiceImpl implements AiQuotaPort {
+public class AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPort {
 
     /** 配额结算时区 —— 与业务时区保持一致，不用数据库时区 */
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -193,6 +199,60 @@ public class AiQuotaServiceImpl implements AiQuotaPort {
      */
     String currentMonth() {
         return YearMonth.now(ZONE).toString();
+    }
+
+    /**
+     * 批量反查企业名 —— 供管理端用量报表展示
+     * <p>
+     * 放在本类而不是另开一个实现类：它与 {@link #resolve} 用的是同样两张企业表、
+     * 同一套身份规则（{@code user_id} 绑定、类型区分 id 空间），拆开只会把同样的
+     * 两个 Mapper 注入两遍，且两处的类型判断容易走偏。
+     * <p>
+     * <b>查不到的企业不会出现在返回结果里</b>（企业已删除、或 ID 与类型不匹配），
+     * 由调用方回退成占位文案 —— 在这里编一个假名字会让"企业已删"对管理员不可见。
+     * <p>
+     * 用 {@code selectBatchIds} 一次查一批，避免报表逐行查库（一个月有多少家企业就查多少次）；
+     * 逻辑删除条件由 MyBatis-Plus 依据实体的 {@code @TableLogic} 自动追加，
+     * 因此已删除的企业天然查不到、也就自然缺席。
+     *
+     * @param enterprises 待翻译的企业身份集合；允许为 null 或空
+     * @return 企业身份 → 企业名（可能为空 Map，不会为 null）
+     */
+    @Override
+    public Map<AiEnterpriseRef, String> displayNames(Collection<AiEnterpriseRef> enterprises) {
+        if (enterprises == null || enterprises.isEmpty()) {
+            // 该月没有用量：不为一份空报表去查企业表
+            return Map.of();
+        }
+        Set<Long> producerIds = new HashSet<>();
+        Set<Long> disposerIds = new HashSet<>();
+        for (AiEnterpriseRef ref : enterprises) {
+            if (ref == null) {
+                continue;
+            }
+            if (AiEnterpriseRef.TYPE_PRODUCER.equals(ref.type())) {
+                producerIds.add(ref.id());
+            } else if (AiEnterpriseRef.TYPE_DISPOSER.equals(ref.type())) {
+                disposerIds.add(ref.id());
+            } else {
+                // 未知类型既查不到名字，也不该被当成两类之一；留痕而不是静默丢弃
+                log.warn("未知的企业类型，无法反查企业名: type={}, id={}", ref.type(), ref.id());
+            }
+        }
+        Map<AiEnterpriseRef, String> names = new HashMap<>();
+        if (!producerIds.isEmpty()) {
+            for (ProducerEnterprise enterprise : producerEnterpriseMapper.selectBatchIds(producerIds)) {
+                names.put(new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, enterprise.getId()),
+                        enterprise.getEnterpriseName());
+            }
+        }
+        if (!disposerIds.isEmpty()) {
+            for (DisposerEnterprise enterprise : disposerEnterpriseMapper.selectBatchIds(disposerIds)) {
+                names.put(new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, enterprise.getId()),
+                        enterprise.getEnterpriseName());
+            }
+        }
+        return names;
     }
 
     /**

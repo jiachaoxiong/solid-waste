@@ -745,11 +745,76 @@
 
 ## 五、残留与未验证
 
-- ⚠️ **`ON DUPLICATE KEY UPDATE` 未在真机库验证过**：单测里 Mapper 是打桩的，SQL 本身只经过
-  Flyway 迁移的语法层面保证。真机验证方式：配好 key 连续问两轮，再查
-  `t_ai_usage_monthly` 是否只有一行、且 `requests = 2`。
+- ✅ **`ON DUPLICATE KEY UPDATE` 已在真机 MySQL 5.7 验证**（2026-10-16，记录见下一节末尾）：
+  该 SQL 原句连跑两次仍只有一行、`requests = 2`。注意验证的是 **SQL 语句本身**，
+  "连问两轮真实对话"这条端到端路径仍未走过（需要配置真实 key 并启动后端）。
 - **「记忆按人私有 + 同企业内手动转交」尚未开工**：记忆目前仍按**登录用户**隔离，没有企业内的成员/转交概念。
-- **没有管理端页面**：用量只能查表，额度只能改 `ai.quota.monthly-tokens` 并重启。
+- **~~没有管理端页面~~（2026-10-16 已补只读页面，见下一节）**：当时用量只能查表，额度只能改 `ai.quota.monthly-tokens` 并重启。
 - **并发下是软上限**：前置快照检查 + 事后累加，允许略微超出（精确配额需要分布式预留/回滚）。
 - **表里不存企业名快照**：企业改名或删除后，历史账单只剩 ID。
 - `application-prod.yml` **未覆盖** `ai.quota.*`，生产沿用基础配置的默认值（启用、100 万 token/月）。
+
+# AI 用量管理端只读页（2026-10-16）
+
+## 一、为什么做
+
+配额一旦生效就是一个**看不见的开关**：企业被拦下来时，管理员既不知道是哪家用掉的，
+也判断不出限额该调高还是调低。上一节留下的「没有管理端页面」是直接动机。
+
+## 二、设计决策（含理由）
+
+| 决策 | 做法 | 理由 |
+| --- | --- | --- |
+| 页面只读 | 不提供任何写入接口 | 额度是 `ai.quota.monthly-tokens` 配置项、**改完要重启才生效**；做一个"改完不生效"的写接口比没有更糟。在线额度管理需要企业级配置存储，属于后续阶段 |
+| 企业名怎么来 | `AiEnterpriseDirectoryPort#displayNames` 批量反查，端口在 `ai`、实现在 `server` | `ai` 模块看不到企业表，沿用 `AiQuotaPort` 的同一套依赖倒置；实现就放在 `AiQuotaServiceImpl`（同一套身份规则、同两个 Mapper，拆开只会把它们注入两遍） |
+| 查不到企业名 | 占位文案「（企业已删除）」 | 报表里编一个假名字会让"企业已删"对管理员不可见；删/改名后历史计量行仍保留（审计需要） |
+| 汇总怎么算 | 由明细在内存里累加，不额外查库 | 明细与汇总两处口径对不上，比数字本身更伤信任 |
+| 月份校验 | 服务端 `^\d{4}-(0[1-9]\|1[0-2])$`，非法值 `BusinessException(400)`；空白取当前月 | `2026-1` / `2026-13` 这类值若静默返回空结果，"没有用量"与"参数写错"就无法区分 |
+| 排序 | 按合计 token 倒序，同分再按类型、ID 稳定排序 | 管理员打开页面第一眼要看到的是"谁在花钱" |
+| 鉴权 | `@PreAuthorize("hasRole('ADMIN')")` | 用量是跨企业的经营数据，只应平台管理员可见 |
+| 口径写在界面上 | 页面固定一段说明（按企业统计、限额来自配置、匿名与管理员不计量、`requests` 含零 token 调用） | 管理员最容易误以为"这里能改额度"或"这是某个账号的用量" |
+
+## 三、改动清单
+
+- `ai` 模块：`quota/AiEnterpriseDirectoryPort`（企业名批量反查端口）、`quota/AiUsageMonthlyVO`
+  （逐企业明细，token 字段全用包装类型 `Long` 以便显式判空）、`quota/AiUsageReportVO`（明细 + 汇总）、
+  `quota/AiQuotaUsageService#monthlyReport(String)`（月份归一化 → 脏行跳过 → 汇总 → 排序）
+- `AiController`：`GET /api/admin/ai-usage?month=yyyy-MM`（`ADMIN`）
+- `server` 模块：`AiQuotaServiceImpl implements AiQuotaPort, AiEnterpriseDirectoryPort`
+  （用 `selectBatchIds` 批量反查；逻辑删除条件由 `@TableLogic` 自动追加，已删企业自然缺席）
+- `db/migration/V6__add_ai_usage_month_index.sql`：为 `stat_month` 补索引
+  （月度报表按它单条件查，命中不了 `uk_ent_month` 的第三列），`db/schema.sql` 同步
+- 前端：`api/ai.js`、`views/admin/AiUsage.vue`（月份选择 + 4 张汇总卡 + 明细表 + 空态）、
+  `router/index.js`、`AdminLayout.vue` 菜单项
+
+## 四、验证
+
+1. **后端全量 329 个用例全绿**（按 surefire 报告聚合，115 个报告文件），10 个模块 `BUILD SUCCESS`。
+2. **前端 15 文件 / 153 用例全绿**。
+3. 新增用例：`AiQuotaUsageServiceTest`（13 例，4 组：查询条件 / 明细与汇总 / 月份归一化 / 脏数据容错）、
+   `AiControllerTest$AiUsageApi`（3 例）、前端 `views/admin/__tests__/AiUsage.test.js`（6 例）。
+4. **新页面被既有的字段契约元保险抓到**：`listFieldContract.test.js` 的"每个含数据表格的页面都必须在
+   CASES 或 EXEMPT 里登记"直接把 `views/admin/AiUsage.vue` 打了出来（未登记 → 失败），
+   按契约补上 `AiUsageReportVO` / `AiUsageMonthlyVO` 的字段比对后通过（21 例全绿）。
+5. **反事实验证（实测失败条数，非推测）**：
+   - 把占位企业名回退改成直接 `names.get(ref)`（漏出 null）→ `明细与汇总` 5 条中**失败 2 条**。
+   - 让非法月份不再报错、静默回退当前月 → `月份归一化` 4 条中**失败 1 条**（`月份 2026-1 应被拒绝`）。
+   - 还原后 13/13 绿，全仓库无 `CF-TEMP` 残留标记。
+
+## 五、残留与未验证
+
+- **页面只读**：改额度仍需改 `ai.quota.monthly-tokens` 并重启；没有按企业下钻 / 导出 / 告警阈值。
+- ⚠️ **"仅管理员可访问"没有被单测证伪**：`AiControllerTest` 用 standalone MockMvc 搭建，
+  `@PreAuthorize` 在该模式下**不生效**（该文件里早有注释）。这条保证靠 `SecurityWhitelistTest`
+  （`/api/admin/**` 不在匿名白名单）与真实过滤器链兜住，本轮没有起真实容器验证。
+- ✅ **V5 / V6 已在真机 MySQL 5.7 上验证**（2026-10-16）：建临时库 `solid_waste_migtest` 把 **V1~V6 跑通**
+  （跑完即删），`t_ai_usage_monthly` 建表成功，索引为 `uk_ent_month(enterprise_type, enterprise_id, stat_month)`
+  + `idx_stat_month(stat_month)`；`AiUsageMonthlyMapper.accumulate` 的原句**连跑两次** → 仍是一行、
+  `requests=2`、`prompt_tokens=200`；`EXPLAIN` 显示月度报表查询 `key=idx_stat_month`（命中，`type=ref`）。
+  本机开发库 `solid_waste` 的 `flyway_schema_history` 里目前最新是 **V4** —— 下次启动后端时才会真正执行 V5/V6。
+- ⚠️ **踩坑记录（工具链，不是代码缺陷）**：用 PowerShell 管道（`Get-Content | mysql`）灌 `.sql` 会让客户端
+  按**控制台代码页（GBK）**解码 stdin，中文注释变乱码并抛出假语法错（`near 'deepseek-chat' COMMENT '浣跨敤鐨勬ā鍨?`）；
+  迁移文件本身是 **UTF-8 无 BOM**（已按字节核对）。正确做法：`cmd /c "mysql ... < 文件"`（重定向，不经 PowerShell 管道）。
+- **报表是"按月取数 + 内存聚合"**：与统计模块同一口径，数据量大了要下推；
+  当前是单月、单表、无 JOIN 的小查询，风险远低于统计模块。
+- **「记忆按人私有 + 同企业内手动转交」仍未开工**（下一阶段）。

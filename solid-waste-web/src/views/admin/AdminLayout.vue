@@ -30,6 +30,10 @@
           <el-icon><Collection /></el-icon>
           <template #title>知识库管理</template>
         </el-menu-item>
+        <el-menu-item index="/admin/ai-usage">
+          <el-icon><Coin /></el-icon>
+          <template #title>AI 用量</template>
+        </el-menu-item>
       </el-menu>
       <div class="collapse-btn" @click="appStore.toggleSidebar()">
         <el-icon :size="18">
@@ -67,7 +71,7 @@
 /**
  * 管理后台布局 —— 侧边栏 + 顶栏 + 主内容区
  *
- * 侧边栏：可折叠，包含数据大屏、企业审核、分类管理、知识库管理
+ * 侧边栏：可折叠，包含数据大屏、企业审核、分类管理、知识库管理、AI 用量
  * 顶栏：面包屑、主题切换、用户下拉（返回前台/退出登录）
  */
 import { computed } from 'vue'

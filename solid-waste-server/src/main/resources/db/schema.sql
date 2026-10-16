@@ -247,6 +247,8 @@ CREATE TABLE `t_ai_conversation` (
 -- 详见 migration/V5__add_ai_usage_monthly.sql 的设计说明：
 --   * (enterprise_type, enterprise_id) 是二元组：产生企业与处置企业是两套 id 空间，不可混用；
 --   * stat_month 为 'yyyy-MM'（Asia/Shanghai），唯一键 uk_ent_month 让累加可以单语句原子完成；
+--   * idx_stat_month 服务管理端月度报表（单条件查 stat_month，命中不了 uk_ent_month 的第三列），
+--     见 migration/V6__add_ai_usage_month_index.sql；
 --   * 不提供逻辑删除：删掉一行等于凭空多出配额。
 DROP TABLE IF EXISTS `t_ai_usage_monthly`;
 CREATE TABLE `t_ai_usage_monthly` (
@@ -260,5 +262,6 @@ CREATE TABLE `t_ai_usage_monthly` (
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_ent_month` (`enterprise_type`, `enterprise_id`, `stat_month`)
+    UNIQUE KEY `uk_ent_month` (`enterprise_type`, `enterprise_id`, `stat_month`),
+    KEY `idx_stat_month` (`stat_month`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI用量月度计量(按企业)';

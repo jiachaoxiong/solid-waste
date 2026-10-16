@@ -221,6 +221,20 @@ const CASES = [
     ],
     prefixes: ['overview', 'row'],
     allowExtra: []
+  },
+  {
+    name: 'AI 用量 AiUsage.vue（管理端只读）',
+    vue: 'views/admin/AiUsage.vue',
+    // GET /api/admin/ai-usage → Result<AiUsageReportVO>，明细 items 的元素是 AiUsageMonthlyVO。
+    // 两个类都不继承 BaseEntity（报表不是持久化实体，没有 id/createTime/逻辑删除列）。
+    java: [
+      'solid-waste-ai/src/main/java/com/solidwaste/ai/quota/AiUsageReportVO.java',
+      'solid-waste-ai/src/main/java/com/solidwaste/ai/quota/AiUsageMonthlyVO.java'
+    ],
+    // row 是明细表格的单行；汇总四个数字走的是 `report?.xxx`（可选链，
+    // 不被本文件的 prefix. 正则捕获），因此由 AiUsageReportVO 自身被登记来兜住。
+    prefixes: ['row'],
+    allowExtra: []
   }
 ]
 

@@ -7,6 +7,8 @@ import com.solidwaste.ai.dto.KnowledgeBaseDTO;
 import com.solidwaste.ai.entity.KnowledgeBase;
 import com.solidwaste.ai.entity.KnowledgeDocument;
 import com.solidwaste.ai.knowledge.KnowledgeService;
+import com.solidwaste.ai.quota.AiQuotaUsageService;
+import com.solidwaste.ai.quota.AiUsageReportVO;
 import com.solidwaste.common.RateLimitExceededException;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
@@ -108,6 +110,18 @@ public class AiController {
      * 其内部实现了 fail-open —— Redis 故障时降级放行，不会因为限流组件不可用而拖垮对话接口。
      */
     private final RedisRateLimiter rateLimiter;
+
+    /**
+     * AI 用量查询服务（构造器注入）
+     * <p>
+     * <b>只读</b>：把 {@code t_ai_usage_monthly} 里的计量数据整理成管理端报表。
+     * 企业名由 server 模块的 {@code AiEnterpriseDirectoryPort} 实现反查
+     * （ai 模块看不到企业表），本类只负责暴露接口与鉴权。
+     * <p>
+     * 与 {@link KnowledgeService} 不同，本服务不产生任何写入 ——
+     * 它不会调整额度、也不会修改计量数据，纯粹是"让配额看得见"。
+     */
+    private final AiQuotaUsageService quotaUsageService;
 
     /**
      * 解析调用方用户ID —— 优先取 JWT 身份，匿名访问时返回 0
@@ -431,5 +445,41 @@ public class AiController {
     public Result<Void> deleteDocument(@PathVariable Long docId) {
         knowledgeService.deleteDocument(docId);
         return Result.ok("文档已删除", null);
+    }
+
+    /**
+     * 查询某个月的企业 AI 用量（管理员接口）
+     * <p>
+     * 背景：配额一旦生效就成了"看不见的开关" —— 企业被拦下来时，管理员既不知道
+     * 是哪家用掉的，也无法判断限额该调高还是调低。本接口补上这个可观测性缺口。
+     *
+     * <b>行为要点</b>
+     * <ul>
+     *   <li><b>只读</b>：不改计量数据、不改额度（额度目前只能改
+     *       {@code ai.quota.monthly-tokens} 并重启）。</li>
+     *   <li><b>按企业统计，不按账号</b>：同一家企业下的多个员工会合并成一行 ——
+     *       这正是"多开账号不能绕过配额"的体现。</li>
+     *   <li><b>月份不传 = 当前月</b>（Asia/Shanghai）；传了但格式非法（如 {@code 2026-1}、
+     *       {@code 2026-13}）会抛业务异常，<b>不会</b>静默按当前月返回
+     *       —— 否则调用方会拿到一份"看起来正常"的错误数据。</li>
+     *   <li><b>该月无用量不是 404</b>：返回空明细 + 全 0 汇总，
+     *       让前端不必把"没有数据"当成异常分支处理。</li>
+     * </ul>
+     *
+     * @param month 统计月份，格式 {@code yyyy-MM}；不传则查询当前月
+     * @return 该月用量报表：逐企业明细（按合计 token 倒序）+ 汇总
+     *         <p>
+     *         响应体 {@code code=200} 且 {@code data.month} 是真正生效的月份 ——
+     *         前端应以它为准，而不是以自己请求时填的值为准
+     * @throws org.springframework.security.access.AccessDeniedException 非 ADMIN 角色时抛出
+     *         <p>
+     *         注意：与其它管理接口一致，越权由 Spring Security 方法级注解拦截，
+     *         抛出后由全局处理器转成响应体（HTTP 状态取决于该处理器的既有约定）
+     * @throws com.solidwaste.common.BusinessException 月份格式非法时抛出（code=400）
+     */
+    @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping("/admin/ai-usage")
+    public Result<AiUsageReportVO> monthlyAiUsage(@RequestParam(required = false) String month) {
+        return Result.ok(quotaUsageService.monthlyReport(month));
     }
 }

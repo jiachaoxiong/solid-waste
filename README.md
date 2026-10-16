@@ -17,7 +17,7 @@
 | **处置企业** | 工作台、企业信息维护、再生产品管理、固废市场接单、提交处置方案（含申报运输里程）、处置订单与进度、运输路线 |
 | **平台管理员** | 数据大屏（5 个真实统计接口）、企业入驻审核、固废分类管理、AI 知识库管理 |
 | **公开门户** | 平台首页与数据概览、固废列表/详情（无需登录） |
-| **AI 能力** | 知识库问答（Redis Stack 向量库 + 引用来源）+ **平台数据问答**（function calling 调用统计接口）+ **登录用户多轮记忆**（按 `userId` 隔离、进程内存、可在界面上一键清空）+ **企业级 token 配额**（按 `(企业类型, 企业ID)` 月度计量）；向量写入后回读验证，支持一键「重建向量」 |
+| **AI 能力** | 知识库问答（Redis Stack 向量库 + 引用来源）+ **平台数据问答**（function calling 调用统计接口）+ **登录用户多轮记忆**（按 `userId` 隔离、进程内存、可在界面上一键清空）+ **企业级 token 配额**（按 `(企业类型, 企业ID)` 月度计量，管理端「AI 用量」页可按月查看明细与汇总，只读）；向量写入后回读验证，支持一键「重建向量」 |
 
 ## 二、技术栈
 
@@ -79,7 +79,7 @@ CREATE DATABASE solid_waste DEFAULT CHARACTER SET utf8mb4;
 ```
 
 > **表结构与分类字典无需手工导入**：首次启动时 Flyway 会自动执行
-> `V1__baseline_schema_and_seed.sql`（全量表结构 + 25 条固废分类）以及后续增量迁移 `V2`~`V4`。
+> `V1__baseline_schema_and_seed.sql`（全量表结构 + 25 条固废分类）以及后续增量迁移 `V2`~`V5`。
 >
 > **演示数据需要另外导入（可选）**：`db/seed.sql` 提供企业 / 固废 / 订单的模拟数据。
 > ⚠️ 该脚本开头会**清空业务表**（仅保留 `admin` 与 `zhangsan` 账号），请勿在生产库执行：
@@ -149,10 +149,10 @@ pnpm dev          # http://localhost:3000，/api 已代理到 8080
 ## 五、测试
 
 ```bash
-# 后端：319 个用例（JUnit 5 + Mockito + AssertJ）
+# 后端：329 个用例（JUnit 5 + Mockito + AssertJ）
 ./mvnw test
 
-# 前端：146 个用例（Vitest + @vue/test-utils）
+# 前端：153 个用例（Vitest + @vue/test-utils）
 cd solid-waste-web && pnpm test
 ```
 
@@ -170,6 +170,7 @@ cd solid-waste-web && pnpm test
 | `V3__add_missing_business_columns.sql` | 补齐「前端有输入框、后端没有列」的字段（企业简介、固废备注、预计周期、方案备注等） |
 | `V4__add_declared_distance.sql` | 处置企业**申报运输里程**（`t_disposal_order.declared_distance`） |
 | `V5__add_ai_usage_monthly.sql` | **AI 用量月度计量**（`t_ai_usage_monthly`，唯一键 `(企业类型, 企业ID, 月份)`） |
+| `V6__add_ai_usage_month_index.sql` | 为 `t_ai_usage_monthly.stat_month` 补索引（管理端月度报表按它单条件查） |
 
 另有两个**非迁移**脚本（需手工执行，不参与 Flyway）：`db/data.sql`（初始化管理员账号与固废分类）、
 `db/seed.sql`（完整业务演示数据，执行前会清空业务表）。
@@ -214,8 +215,8 @@ cd solid-waste-web && pnpm test
 11. **AI 用量按「企业」计量，但配额是软上限**：登录用户提问时按 JWT 里的角色定位企业
     （`t_producer_enterprise` / `t_disposer_enterprise`，用 `(类型, 企业ID)` 二元组，因为两张表
     的 id 空间彼此独立），当月 token 用量记在 `t_ai_usage_monthly`；`ai.quota.monthly-tokens`
-    （默认 100 万）用满后返回业务码 `429`。三个已知边界：① 拦截是**付费调用之前的快照检查**，
-    高并发下允许略微超出；② **没有管理端页面**，调整额度只能改配置重启、用量只能直接查表；
+    （默认 100 万）用满后返回业务码 `429`。管理端「AI 用量」页（`GET /api/admin/ai-usage`，仅 `ADMIN`）可按月查看逐企业明细与汇总。三个已知边界：① 拦截是**付费调用之前的快照检查**，
+    高并发下允许略微超出；② 该页面**只读**——调整额度仍只能改配置并重启，页面不提供任何写入；
     ③ **匿名访客与管理员不计量也不拦截**（匿名仍只受 IP 限流保护）。
 12. **知识库文档的向量化是同步的**：上传接口会等 Tika 解析 + 多次 Embedding + 回读验证全部完成
     （前端对上传/重建单独放宽了超时），文档较多时建议一次少传几篇。

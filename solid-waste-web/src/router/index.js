@@ -83,7 +83,8 @@ const routes = [
       { path: 'dashboard', name: 'AdminDashboard', component: () => import('@/views/admin/DataDashboard.vue'), meta: { title: '数据大屏' } },
       { path: 'enterprises', name: 'EnterpriseAudit', component: () => import('@/views/admin/EnterpriseAudit.vue'), meta: { title: '企业审核' } },
       { path: 'categories', name: 'CategoryManage', component: () => import('@/views/admin/CategoryManage.vue'), meta: { title: '分类管理' } },
-      { path: 'knowledge', name: 'KnowledgeManage', component: () => import('@/views/admin/KnowledgeManage.vue'), meta: { title: '知识库管理' } }
+      { path: 'knowledge', name: 'KnowledgeManage', component: () => import('@/views/admin/KnowledgeManage.vue'), meta: { title: '知识库管理' } },
+      { path: 'ai-usage', name: 'AiUsage', component: () => import('@/views/admin/AiUsage.vue'), meta: { title: 'AI 用量' } }
     ]
   }
 ]

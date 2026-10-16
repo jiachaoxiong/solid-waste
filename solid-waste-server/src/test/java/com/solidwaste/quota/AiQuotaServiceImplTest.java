@@ -23,7 +23,9 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -294,6 +296,128 @@ class AiQuotaServiceImplTest {
                     .thenThrow(new RuntimeException("Duplicate entry for key 'uk_ent_month'"));
 
             assertThatCode(() -> service.recordUsage(ref, 100, 100)).doesNotThrowAnyException();
+        }
+    }
+
+    @Nested
+    @DisplayName("企业名批量反查 displayNames()")
+    class DisplayNames {
+
+        /** 造一家带名字的产生企业 */
+        private ProducerEnterprise namedProducer(long id, String name) {
+            ProducerEnterprise enterprise = new ProducerEnterprise();
+            enterprise.setId(id);
+            enterprise.setEnterpriseName(name);
+            return enterprise;
+        }
+
+        /** 造一家带名字的处置企业 */
+        private DisposerEnterprise namedDisposer(long id, String name) {
+            DisposerEnterprise enterprise = new DisposerEnterprise();
+            enterprise.setId(id);
+            enterprise.setEnterpriseName(name);
+            return enterprise;
+        }
+
+        @Test
+        @DisplayName("按类型分别查两张企业表，合并成同一份映射")
+        void shouldResolveBothTypes() {
+            when(producerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedProducer(2L, "丙产生企业")));
+            when(disposerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedDisposer(9L, "乙处置企业")));
+
+            Map<AiEnterpriseRef, String> names = service.displayNames(List.of(
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L),
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, 9L)));
+
+            assertThat(names)
+                    .containsEntry(new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L), "丙产生企业")
+                    .containsEntry(new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, 9L), "乙处置企业")
+                    .hasSize(2);
+        }
+
+        @Test
+        @DisplayName("两张企业表 id 相同时不会串名字（同号不同企业）")
+        void shouldKeepSameIdsApart() {
+            when(producerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedProducer(1L, "产生一号")));
+            when(disposerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedDisposer(1L, "处置一号")));
+
+            Map<AiEnterpriseRef, String> names = service.displayNames(List.of(
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 1L),
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, 1L)));
+
+            // 若身份里丢掉类型，这里会只剩一个名字（并让另一家企业显示成它）
+            assertThat(names).hasSize(2);
+            assertThat(names.get(new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 1L))).isEqualTo("产生一号");
+            assertThat(names.get(new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, 1L))).isEqualTo("处置一号");
+        }
+
+        @Test
+        @DisplayName("空输入（null / 空集合）不查库，返回空映射")
+        void shouldSkipEmptyInput() {
+            assertThat(service.displayNames(null)).isEmpty();
+            assertThat(service.displayNames(List.of())).isEmpty();
+
+            verify(producerEnterpriseMapper, never()).selectBatchIds(any());
+            verify(disposerEnterpriseMapper, never()).selectBatchIds(any());
+        }
+
+        @Test
+        @DisplayName("只查被请求的那一类：全产生企业时不碰处置企业表")
+        void shouldOnlyQueryRequestedType() {
+            when(producerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedProducer(2L, "丙产生企业")));
+
+            service.displayNames(List.of(new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L)));
+
+            verify(producerEnterpriseMapper).selectBatchIds(any());
+            verify(disposerEnterpriseMapper, never()).selectBatchIds(any());
+        }
+
+        @Test
+        @DisplayName("查不到的企业不出现在结果里（由调用方回退成占位文案，不在这里编名字）")
+        void shouldOmitUnknownEnterprises() {
+            // 企业已被删除（逻辑删除后 selectBatchIds 查不到）→ 返回空列表
+            when(producerEnterpriseMapper.selectBatchIds(any())).thenReturn(List.of());
+
+            Map<AiEnterpriseRef, String> names = service.displayNames(List.of(
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 404L)));
+
+            assertThat(names).isEmpty();
+        }
+
+        @Test
+        @DisplayName("未知类型被跳过：不查任何一张企业表，也不当成两类之一")
+        void shouldIgnoreUnknownType() {
+            Map<AiEnterpriseRef, String> names = service.displayNames(List.of(
+                    new AiEnterpriseRef("UNKNOWN", 7L)));
+
+            assertThat(names).isEmpty();
+            verify(producerEnterpriseMapper, never()).selectBatchIds(any());
+            verify(disposerEnterpriseMapper, never()).selectBatchIds(any());
+        }
+
+        @Test
+        @DisplayName("重复身份只查一次（同一批里同一家企业出现多次时去重）")
+        void shouldDeduplicateIds() {
+            when(producerEnterpriseMapper.selectBatchIds(any()))
+                    .thenReturn(List.of(namedProducer(2L, "丙产生企业")));
+
+            Map<AiEnterpriseRef, String> names = service.displayNames(List.of(
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L),
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L),
+                    new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 2L)));
+
+            assertThat(names).hasSize(1);
+
+            @SuppressWarnings("rawtypes")
+            ArgumentCaptor<Collection> captor = ArgumentCaptor.forClass(Collection.class);
+            verify(producerEnterpriseMapper).selectBatchIds(captor.capture());
+            // 三次相同的身份必须收敛成一个 IN 参数，否则企业越多 SQL 越长
+            assertThat(captor.getValue()).hasSize(1).containsExactly(2L);
         }
     }
 }
