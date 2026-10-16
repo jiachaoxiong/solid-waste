@@ -3,6 +3,8 @@ package com.solidwaste.ai.chat.impl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.quota.AiQuotaPort;
+import com.solidwaste.ai.quota.AiQuotaPort;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -79,8 +81,9 @@ class ChatServiceMemoryTest {
         memoryAdvisor = MessageChatMemoryAdvisor.builder(chatMemory).build();
         // 不装 QuestionAnswerAdvisor：本类聚焦"记忆"，检索由 AiConfigTest 负责
         ChatClient chatClient = ChatClient.builder(chatModel).build();
+        // 企业配额端口用桩：resolve 未打桩即返回 null（不计量），本类不关心计费
         service = new ChatServiceImpl(chatClient, chatModel, mock(AiConversationMapper.class),
-                new ObjectMapper(), chatMemory, memoryAdvisor);
+                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class));
     }
 
     /**
@@ -197,7 +200,7 @@ class ChatServiceMemoryTest {
                         .build())
                 .build();
         ChatServiceImpl svc = new ChatServiceImpl(chatClient, chatModel, mock(AiConversationMapper.class),
-                new ObjectMapper(), chatMemory, memoryAdvisor);
+                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class));
 
         svc.chat(7L, buildRequest("危险废物怎么转移？", "s1", null));
         svc.chat(7L, buildRequest("那需要准备什么材料？", "s1", null));

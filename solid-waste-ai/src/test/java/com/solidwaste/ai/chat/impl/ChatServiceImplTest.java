@@ -5,6 +5,9 @@ import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.entity.AiConversation;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.quota.AiEnterpriseRef;
+import com.solidwaste.ai.quota.AiQuotaPort;
+import com.solidwaste.common.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -18,6 +21,8 @@ import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -27,7 +32,9 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -77,6 +84,14 @@ class ChatServiceImplTest {
     @Mock
     private ChatMemory chatMemory;
 
+    /**
+     * 企业配额端口桩 —— 未打桩时 {@code resolve} 返回 null（"不计量"），
+     * 因此原有用例（含登录用户用例）的行为与引入配额之前完全一致；
+     * 只有 {@link Quota} 里的用例显式打桩时才走计量与拦截分支。
+     */
+    @Mock
+    private AiQuotaPort quotaPort;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private ChatServiceImpl chatService;
@@ -86,7 +101,7 @@ class ChatServiceImplTest {
         lenient().when(chatModel.getDefaultOptions())
                 .thenReturn(OpenAiChatOptions.builder().model(CONFIGURED_MODEL).build());
         chatService = new ChatServiceImpl(chatClient, chatModel, conversationMapper, objectMapper,
-                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build());
+                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build(), quotaPort);
     }
 
     @Nested
@@ -175,6 +190,81 @@ class ChatServiceImplTest {
         }
     }
 
+    @Nested
+    @DisplayName("企业配额（计费与拦截）")
+    class Quota {
+
+        /**
+         * 超限必须在【付费调用之前】被拒绝
+         * <p>
+         * 这是本功能的核心价值所在：如果只是"事后告知"，超限企业照样会消耗真实的
+         * Embedding 与对话生成费用，配额就成了一纸空文。
+         */
+        @Test
+        @DisplayName("超限时抛 429，且一次模型调用都没发生")
+        void shouldRejectBeforeCallingModel() {
+            AiEnterpriseRef tenant = new AiEnterpriseRef(AiEnterpriseRef.TYPE_DISPOSER, 9L);
+            when(quotaPort.resolve(5L)).thenReturn(tenant);
+            doThrow(new BusinessException(429, "本月 AI 用量已达上限"))
+                    .when(quotaPort).assertWithinQuota(tenant);
+
+            ChatRequestDTO request = buildRequest("固废怎么分类？", "quota-session", null);
+
+            assertThatThrownBy(() -> chatService.chat(5L, request))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("已达上限");
+
+            // 关键断言：被拒绝时不得触碰模型，也不该留下对话记录
+            verifyNoInteractions(chatClient);
+            verifyNoInteractions(conversationMapper);
+            verify(quotaPort, never()).recordUsage(any(AiEnterpriseRef.class), anyInt(), anyInt());
+        }
+
+        /**
+         * 放行时要把响应里的 token 用量记到该企业头上
+         * <p>
+         * 用量取自响应级元数据（{@code ChatResponseMetadata#getUsage}），
+         * 这也是唯一可信的来源 —— 本地无法复现模型服务端的计费口径。
+         */
+        @Test
+        @DisplayName("放行时按响应元数据里的 token 用量记账")
+        void shouldRecordUsageFromResponseMetadata() {
+            AiEnterpriseRef tenant = new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 3L);
+            when(quotaPort.resolve(5L)).thenReturn(tenant);
+            // userId > 0 会多挂两跳 advisor（记忆），桩必须按真实调用链形状搭
+            when(chatClient.prompt().system(anyString()).user(anyString())
+                    .advisors(any(Advisor[].class))
+                    .advisors(any(Consumer.class))
+                    .call().chatResponse())
+                    .thenReturn(mockChatResponse("四大类。", 120, 45));
+
+            chatService.chat(5L, buildRequest("固废怎么分类？", "quota-session-2", null));
+
+            verify(quotaPort).recordUsage(tenant, 120, 45);
+        }
+
+        /**
+         * 模型不返回 usage 时按 0 记账，且不得影响回答返回
+         */
+        @Test
+        @DisplayName("响应没有 usage 时按 0 记账且不抛异常")
+        void shouldRecordZeroWhenUsageMissing() {
+            AiEnterpriseRef tenant = new AiEnterpriseRef(AiEnterpriseRef.TYPE_PRODUCER, 3L);
+            when(quotaPort.resolve(5L)).thenReturn(tenant);
+            when(chatClient.prompt().system(anyString()).user(anyString())
+                    .advisors(any(Advisor[].class))
+                    .advisors(any(Consumer.class))
+                    .call().chatResponse())
+                    .thenReturn(mockChatResponse("四大类。"));
+
+            ChatResponseVO result = chatService.chat(5L,
+                    buildRequest("固废怎么分类？", "quota-session-3", null));
+
+            assertThat(result.getAnswer()).isEqualTo("四大类。");
+            verify(quotaPort).recordUsage(tenant, 0, 0);
+        }
+    }
+
     // ==================== 辅助方法 ====================
 
     private ChatRequestDTO buildRequest(String question, String sessionId, Long kbId) {
@@ -197,6 +287,22 @@ class ChatServiceImplTest {
         Generation generation = new Generation(new AssistantMessage(answerText));
         return ChatResponse.builder()
                 .generations(List.of(generation))
+                .build();
+    }
+
+    /**
+     * 构建带 token 用量的响应，用于验证企业配额的取值来源
+     * <p>
+     * 用量挂在 {@code ChatResponseMetadata}（响应级元数据）上，与引用来源是同一个容器 ——
+     * 这正是计量逻辑读 {@code response.getMetadata().getUsage()} 的原因。
+     */
+    private ChatResponse mockChatResponse(String answerText, int promptTokens, int completionTokens) {
+        Generation generation = new Generation(new AssistantMessage(answerText));
+        return ChatResponse.builder()
+                .generations(List.of(generation))
+                .metadata(ChatResponseMetadata.builder()
+                        .usage(new DefaultUsage(promptTokens, completionTokens))
+                        .build())
                 .build();
     }
 }

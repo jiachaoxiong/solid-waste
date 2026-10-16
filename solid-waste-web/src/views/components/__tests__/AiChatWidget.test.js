@@ -147,6 +147,34 @@ describe('AiChatWidget 引用来源与无依据提示', () => {
   })
 })
 
+describe('AiChatWidget 错误提示', () => {
+  it('后端给的中文业务提示要原样展示（例如企业 AI 额度用尽）', async () => {
+    // 额度用尽的响应体是 HTTP 200 + 业务码 429，request.js 会 reject(new Error(后端 message))
+    aiChat.mockRejectedValue(
+      new Error('本月 AI 用量已达上限（1000/1000 token），请下月再试或联系管理员提高额度')
+    )
+
+    const wrapper = await mountWidget()
+    await ask(wrapper)
+
+    const reply = lastReply(wrapper)
+    expect(reply.text()).toContain('用量已达上限')
+    // 配额提示的价值就在于"说清楚为什么"，不能被万能兜底文案吞掉
+    expect(reply.text()).not.toContain('AI 服务暂时不可用')
+  })
+
+  it('axios 的英文技术信息不得直接糊到用户脸上', async () => {
+    aiChat.mockRejectedValue(new Error('Request failed with status code 500'))
+
+    const wrapper = await mountWidget()
+    await ask(wrapper)
+
+    const reply = lastReply(wrapper)
+    expect(reply.text()).toContain('AI 服务暂时不可用')
+    expect(reply.text()).not.toContain('status code')
+  })
+})
+
 describe('AiChatWidget 新建会话与服务端记忆', () => {
   /** 点面板头部的「新建会话」按钮 */
   async function clickNewSession(wrapper) {

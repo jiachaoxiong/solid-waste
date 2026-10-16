@@ -685,3 +685,71 @@
   （BOM 已管理 jdbc/redis/mongo/neo4j/cassandra/cosmos 六种仓储），`AiConfig` 已把该替换点隔离在一个方法里。
 - **窗口上限即成本上限**：`max-messages` 调大直接增加每轮对话的 token 费用（历史会被拼进每次请求）。
 - 未做：按会话维度（而非按用户）管理记忆、记忆内容脱敏、流式输出。
+
+# AI 企业配额与用量计量（2026-10-16）
+
+## 一、为什么做：B 端定调（用户决定）
+
+本系统面向 **B 端**（处置企业、产废企业）。用户给定调：
+
+> 「一家企业未来会有多个员工账号。记忆应该按人私有、只允许手动『转交』；AI 的 token 费用是企业配额。」
+
+因此本轮只做**企业配额与用量计量**；「记忆按人私有 + 同企业内手动转交」属于后续阶段，尚未开工。
+
+## 二、设计决策（含理由）
+
+| 决策 | 做法 | 理由 |
+| --- | --- | --- |
+| 计量主体 | `(企业类型, 企业ID)` 二元组 | 两张企业表的 id 空间**彼此独立**（产生企业 1 ≠ 处置企业 1）。若只用 `enterpriseId`，两家公司会共用一个配额池：一家用光、另一家被拒绝服务，账单也无法归因 |
+| 身份怎么来 | 端口定义在 `ai` 模块、实现放在 `server` 模块 | `ai` 模块只依赖 `common`，**看不到企业表**。依赖倒置在本工程已有先例：`AiTool`（接口在 ai）+ `StatisticsTools`（实现在 server） |
+| 身份来源 | JWT 里的角色 + userId | **绝不接受客户端传企业ID**。`t_user.enterprise_id` 是弱关联（无外键、运行时从不写入），不能作为归属依据 |
+| 累加方式 | 单语句 `INSERT ... ON DUPLICATE KEY UPDATE x = x + ?` | "读-改-写"在并发下会丢计数；MyBatis-Plus 的 API 表达不出这条语句，只能手写 SQL |
+| SQL 语法 | 用 `VALUES()`，不用 MySQL 8 的 `AS new` 行别名 | 本工程数据库是 **MySQL 5.7**，行别名语法在 5.7 上直接报语法错误 |
+| 拦截时机 | 付费调用**之前**：`resolve` → `assertWithinQuota` → 调模型 → `recordUsage` | 超限了还去调模型，配额就退化成"事后统计"，钱已经花了 |
+| 超限返回 | `BusinessException(429)` | 全局处理器把它转成 **HTTP 200 + 业务码 429**（`GlobalExceptionHandler#handleBusinessException` 没有 `@ResponseStatus`），**前端必须按业务码判断**，按 HTTP 状态判断会漏掉 |
+| 计量失败 | 实现内部吞异常并记日志 | 用户已经付过费（token 已消耗），不能因为写计量表失败而拿不到回答 —— 与「落库失败不影响回答返回」是同一条约定 |
+| 拿不到 usage | token 按 0 记，但 `requests` 仍 +1 | 否则"配额被绕过"会完全静默，事后连"这家企业有请求但零 token"都看不出来 |
+| 逻辑删除 | 本表**不做**逻辑删除 | 删一行 = 凭空多出配额 |
+
+## 三、改动清单
+
+- `db/migration/V5__add_ai_usage_monthly.sql` + `db/schema.sql`：新建 `t_ai_usage_monthly`
+  （`enterprise_type` / `enterprise_id` / `stat_month CHAR(7)` / `prompt_tokens` / `completion_tokens` / `requests`，
+  `UNIQUE KEY uk_ent_month (enterprise_type, enterprise_id, stat_month)`）
+- `ai` 模块：`AiUsageMonthly`（不继承 `BaseEntity`，仿 `AiConversation` 先例）、
+  `AiUsageMonthlyMapper#accumulate`（手写原子 upsert）、`quota/AiEnterpriseRef`（带类型的企业身份值对象，
+  紧凑构造器拒绝残缺身份）、`quota/AiQuotaPort`（`resolve` / `assertWithinQuota` / `recordUsage`）
+- `server` 模块：`quota/AiQuotaServiceImpl`（角色 → 企业表 → 配额键，含"不计量"的全部出口）
+- `ChatServiceImpl`：构造器 6 → 7 参（增 `AiQuotaPort`）；`chat()` 在付费调用前 `resolve` + `assertWithinQuota`，
+  拿到响应后 `recordUsage`（响应元数据里的 usage，处处判空、负数归零）
+- `application.yml`：新增 `ai.quota.enabled`（默认 `true`）与 `ai.quota.monthly-tokens`（默认 `1000000`；
+  `≤ 0` 表示只计量不拦截）
+- 前端 `AiChatWidget.vue`：错误提示改为**优先展示后端的中文提示**（如额度用尽），
+  挡掉 axios 的英文技术文案（判据是"含不含中文"，而非错误码白名单）
+
+## 四、验证
+
+1. **后端全量 319 个用例全绿**，10 个模块 `BUILD SUCCESS`（此前 300；本次 +3 `ChatServiceImplTest$Quota`、+16 `AiQuotaServiceImplTest`）。
+2. **前端 14 文件 / 146 用例全绿**（此前 144；+2 错误提示用例）。
+3. **新增 `AiQuotaServiceImplTest`（16 例，三个 Mapper 全打桩、身份经真实 `SecurityContextHolder` 构造、零外部调用）**：
+   产生企业/处置企业各自解析正确（且**只查自己那张表**）、管理员与匿名不计量、未完善企业资料不计量、
+   脏数据（一个账号多家企业）不抛异常、已达上限抛 429、未达上限放行、无用量行放行、
+   `monthly-tokens ≤ 0` 时连用量都不查、月份键形如 `yyyy-MM`、负数 token 归零、写失败被吞掉。
+4. **反事实验证（实测失败条数，非推测）**：
+   - 删掉 `chat()` 里的 `assertWithinQuota` 调用 → `ChatServiceImplTest$Quota` 3 条中**失败 1 条**（"超限时抛 429"）。
+   - 还原后删掉 `recordUsage` 调用 → 同组 3 条中**失败 2 条**（两条 token 记账断言）。
+   - 还原后 `ChatServiceImplTest` 6/6 绿，全仓库无 `CF-TEMP` 残留标记。
+5. **修掉一个测试自身的假失败**：`AiConfigContractTest#mustNotKeepLegacyDeadConfig` 原来用
+   `doesNotContain("enabled: false")` 断言"1.0.0-M6 的死配置不得残留"，结果被 yml **注释里**写的
+   开关用法示例打挂。改为先剥掉整行注释再断言 —— 断言的矛头重新只对准**生效的配置行**。
+
+## 五、残留与未验证
+
+- ⚠️ **`ON DUPLICATE KEY UPDATE` 未在真机库验证过**：单测里 Mapper 是打桩的，SQL 本身只经过
+  Flyway 迁移的语法层面保证。真机验证方式：配好 key 连续问两轮，再查
+  `t_ai_usage_monthly` 是否只有一行、且 `requests = 2`。
+- **「记忆按人私有 + 同企业内手动转交」尚未开工**：记忆目前仍按**登录用户**隔离，没有企业内的成员/转交概念。
+- **没有管理端页面**：用量只能查表，额度只能改 `ai.quota.monthly-tokens` 并重启。
+- **并发下是软上限**：前置快照检查 + 事后累加，允许略微超出（精确配额需要分布式预留/回滚）。
+- **表里不存企业名快照**：企业改名或删除后，历史账单只剩 ID。
+- `application-prod.yml` **未覆盖** `ai.quota.*`，生产沿用基础配置的默认值（启用、100 万 token/月）。

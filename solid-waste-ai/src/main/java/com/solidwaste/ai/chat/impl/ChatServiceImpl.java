@@ -7,12 +7,15 @@ import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.entity.AiConversation;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.quota.AiEnterpriseRef;
+import com.solidwaste.ai.quota.AiQuotaPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -119,6 +122,18 @@ public class ChatServiceImpl implements ChatService {
      * 而匿名请求没有可信身份可作会话ID。
      */
     private final MessageChatMemoryAdvisor chatMemoryAdvisor;
+    /**
+     * 企业配额端口 —— 回答"这次对话算在哪家企业头上、还能不能用"
+     * <p>
+     * 接口在 ai 模块、实现在 server 模块（{@code com.solidwaste.quota.AiQuotaServiceImpl}）：
+     * 解析企业归属必须查 {@code t_producer_enterprise} / {@code t_disposer_enterprise}，
+     * 而 ai 模块的依赖只有 common，看不到企业表 —— 因此这里只依赖抽象，
+     * 与 {@code AiTool}（接口在 ai、实现在 server）是同一套依赖倒置。
+     * <p>
+     * <b>调用顺序不可颠倒</b>：{@code resolve} → {@code assertWithinQuota}（都在付费调用之前）→
+     * {@code recordUsage}（拿到响应之后）。漏掉中间那一步，配额就形同虚设。
+     */
+    private final AiQuotaPort quotaPort;
 
     /**
      * 无法确定模型名时的落库占位值
@@ -226,6 +241,13 @@ public class ChatServiceImpl implements ChatService {
     public ChatResponseVO chat(Long userId, ChatRequestDTO request) {
         String question = request.getQuestion();
 
+        // 0. 企业配额前置检查 —— 必须在付费调用之前
+        //    匿名访客（userId 为 0 / null）、管理员、尚未完善企业资料的账号，解析结果都是 null，
+        //    此时下面两个方法均为空操作 —— 匿名链路的行为与引入配额之前完全一致。
+        //    超限时这里直接抛业务异常，本次请求不会产生任何 Embedding 与对话生成费用。
+        AiEnterpriseRef tenant = quotaPort.resolve(userId);
+        quotaPort.assertWithinQuota(tenant);
+
         // 1. 构建检索过滤条件（可选知识库范围限制）
         // 如果指定了 kbId > 0，则仅在对应知识库中检索；否则在整个向量库中检索
         // kbId 是 Long 类型，拼接进表达式不存在注入风险；kb_id 在向量索引中注册为
@@ -264,6 +286,10 @@ public class ChatServiceImpl implements ChatService {
 
         // 3. 发起调用 —— 走到这里才会真正产生 Embedding 与对话生成的费用
         ChatResponse response = spec.call().chatResponse();
+
+        // 3a. 事后计量（企业配额）：把本次真实 token 用量累加到企业当月用量。
+        //     实现内部会吞掉异常并记 warn —— 费用已经产生，不能因为写统计表失败而让用户拿不到回答。
+        recordUsage(tenant, response);
 
         // 4. 从 ChatResponse 中提取 LLM 生成的回答文本
         //    getResult() 取第一个 Generation；若模型一个结果都没返回，这里会 NPE
@@ -348,6 +374,41 @@ public class ChatServiceImpl implements ChatService {
             return null;
         }
         return MEMORY_CONVERSATION_ID_PREFIX + userId;
+    }
+
+    /**
+     * 提取本次响应的 token 用量并交给企业配额计量
+     * <p>
+     * <b>为什么用量要从响应元数据里取</b>：token 用量是模型服务端算出来的（本地无法准确复现），
+     * 只能从 {@code ChatResponse.getMetadata().getUsage()} 读取。
+     * 注意这里读的是<b>响应级</b>元数据，与引用来源所在的容器是同一个（都挂在 ChatResponse 上）。
+     * <p>
+     * <b>为什么处处判空</b>：{@code ChatResponseMetadata} 与 {@code Usage} 都可能是 null ——
+     * 部分 OpenAI 兼容实现（或网关异常）不返回 usage；而 Mockito 打桩的响应里更是必然为空。
+     * 取不到时按 0 记账，但请求数仍会 +1（见 {@code AiQuotaPort#recordUsage} 的约定），
+     * 这样"有请求却零 token"在数据上可见，而不是完全静默。
+     * <p>
+     * <b>注意计量口径</b>：若本次回答触发了 function calling（工具调用），
+     * 一次用户提问在服务端可能对应多次模型调用，而这里记录的是<b>最终一次响应</b>报告的用量。
+     * 也就是说工具调用链路的 token 会被低估 —— 这是当前实现已知的口径限制，不是遗漏。
+     *
+     * @param tenant   本次对话归属的企业；为 null（匿名/管理员/未完善企业资料）时直接返回
+     * @param response 模型响应，可为 null（防御性）
+     */
+    private void recordUsage(AiEnterpriseRef tenant, ChatResponse response) {
+        if (tenant == null) {
+            return;
+        }
+        Usage usage = (response == null || response.getMetadata() == null)
+                ? null
+                : response.getMetadata().getUsage();
+        if (usage == null) {
+            log.warn("模型未返回 token 用量，本次按 0 token 记账（请求数仍会 +1）: tenant={}/{}",
+                    tenant.type(), tenant.id());
+        }
+        int promptTokens = (usage == null || usage.getPromptTokens() == null) ? 0 : usage.getPromptTokens();
+        int completionTokens = (usage == null || usage.getCompletionTokens() == null) ? 0 : usage.getCompletionTokens();
+        quotaPort.recordUsage(tenant, promptTokens, completionTokens);
     }
 
     /**

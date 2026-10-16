@@ -140,6 +140,19 @@ ai:
   memory:
     max-messages: 10
 
+  # ===== AI 企业配额（由 AiQuotaServiceImpl 读取）=====
+  # AI 对话是真实付费调用（deepseek 对话 + 阿里云 embedding）。这里按【企业】计量 token 用量
+  # （落 t_ai_usage_monthly），超出限额就在【付费调用之前】拒绝本次对话。
+  # 企业身份取自 JWT：产生企业账号查 t_producer_enterprise、处置企业账号查 t_disposer_enterprise；
+  # 匿名访客与管理员【不计量】—— 他们没有可归属的企业，匿名仍只受 Controller 的 IP 限流保护。
+  # 注意两张企业表的 id 空间独立，所以计量键是 (企业类型, 企业ID, 月份) 三元组。
+  #   enabled: false        → 不计量也不拦截（完全关闭本功能）
+  #   monthly-tokens ≤ 0    → 只计量不拦截（想看用量但暂时不想拦人的过渡期）
+  # 100 万 token/月 是"够正常企业用、又能挡住跑飞脚本"的量级，按实际账单校准。
+  quota:
+    enabled: true
+    monthly-tokens: 1000000
+
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**/*.xml
   type-aliases-package: com.solidwaste

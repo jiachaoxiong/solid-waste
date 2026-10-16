@@ -242,3 +242,23 @@ CREATE TABLE `t_ai_conversation` (
     KEY `idx_session` (`session_id`),
     PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI对话记录';
+
+-- AI 用量月度计量表（按企业聚合，配额拦截与用量审计的唯一事实来源）
+-- 详见 migration/V5__add_ai_usage_monthly.sql 的设计说明：
+--   * (enterprise_type, enterprise_id) 是二元组：产生企业与处置企业是两套 id 空间，不可混用；
+--   * stat_month 为 'yyyy-MM'（Asia/Shanghai），唯一键 uk_ent_month 让累加可以单语句原子完成；
+--   * 不提供逻辑删除：删掉一行等于凭空多出配额。
+DROP TABLE IF EXISTS `t_ai_usage_monthly`;
+CREATE TABLE `t_ai_usage_monthly` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `enterprise_type` VARCHAR(20) NOT NULL COMMENT '企业类型(PRODUCER:产生企业/DISPOSER:处置企业)',
+    `enterprise_id` BIGINT NOT NULL COMMENT '企业ID(对应类型表的id)',
+    `stat_month` CHAR(7) NOT NULL COMMENT '统计月份(Asia/Shanghai, yyyy-MM)',
+    `prompt_tokens` BIGINT NOT NULL DEFAULT 0 COMMENT '累计输入token',
+    `completion_tokens` BIGINT NOT NULL DEFAULT 0 COMMENT '累计输出token',
+    `requests` INT NOT NULL DEFAULT 0 COMMENT '累计请求次数(含未返回usage的调用)',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_ent_month` (`enterprise_type`, `enterprise_id`, `stat_month`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI用量月度计量(按企业)';

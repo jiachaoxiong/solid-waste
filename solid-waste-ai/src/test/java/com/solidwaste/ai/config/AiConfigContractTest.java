@@ -94,7 +94,10 @@ class AiConfigContractTest {
     @Test
     @DisplayName("不得再出现 1.0.x 时代的死配置与项目自造前缀")
     void mustNotKeepLegacyDeadConfig() {
-        String yml = read(APP_YML);
+        // 先剥掉整行注释再断言：下面的断言里有一条 doesNotContain("enabled: false")，
+        // 而 application.yml 的注释里就写着"enabled: false → 关掉本功能"这样的用法示例 ——
+        // 不剥注释会把【配置说明】判成【残留的死配置】，属于测试自己制造的假失败。
+        String yml = stripYamlComments(read(APP_YML));
 
         // spring.ai.openai.embedding.enabled 只存在于 spring-ai 1.0.0-M6 的元数据里，
         // 1.1.6 无此属性（真正生效的开关是 spring.ai.model.embedding）
@@ -148,5 +151,20 @@ class AiConfigContractTest {
         assertThat(Files.exists(AI_CONFIG))
                 .as("AiConfig.java 应能被定位到：%s", AI_CONFIG.toAbsolutePath())
                 .isTrue();
+    }
+
+    /**
+     * 去掉 YAML 的<b>独占整行</b>注释后再断言
+     * <p>
+     * 必要性：本测试早期直接用 {@code doesNotContain("enabled: false")} 断言
+     * "1.0.0-M6 的 spring.ai.openai.embedding.enabled 死配置不得残留"，
+     * 结果被 yml 注释里写的开关用法示例打挂 —— 说明注释里的配置说明被当成了真实配置。
+     * 剥掉整行注释后，断言的矛头重新只对准生效的配置行（真正的死配置是实际配置行，仍会被抓到）。
+     * <p>
+     * 只处理独占一行的注释，<b>不</b>处理行尾注释：本工程 yml 的生效配置行没有行尾注释，
+     * 宁可少剥一点，也不要误伤值里的 {@code #}（如 URL 片段、密码）。
+     */
+    private static String stripYamlComments(String yml) {
+        return yml.replaceAll("(?m)^\\s*#.*$", "");
     }
 }

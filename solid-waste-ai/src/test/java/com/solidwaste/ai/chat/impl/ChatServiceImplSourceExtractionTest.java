@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.quota.AiQuotaPort;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -188,9 +189,11 @@ class ChatServiceImplSourceExtractionTest {
         // 记忆相关依赖用真实实现（内存窗口记忆，不出网）：本测试的 userId=1 会走
         // 「登录用户挂记忆 advisor」那条分支，用 mock 反而测不到真实链路
         ChatMemory chatMemory = MessageWindowChatMemory.builder().maxMessages(10).build();
+        // 企业配额端口用桩：resolve 返回 null（不计量），避免把计费逻辑混进本类
         return new ChatServiceImpl(chatClient, chatModel,
                 mock(AiConversationMapper.class), new ObjectMapper(),
-                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build());
+                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build(),
+                mock(AiQuotaPort.class));
     }
 
     private ChatRequestDTO buildRequest(String question, String sessionId, Long kbId) {

@@ -157,9 +157,15 @@ async function sendMessage() {
       answered: true
     })
   } catch (e) {
+    // 优先展示后端给的中文业务提示（如"本月 AI 用量已达上限…"、模型未配置）。
+    // 判据刻意用"含不含中文"而不是错误码/正则白名单：后台对用户可见的提示都是中文，
+    // 而 axios 的技术文案（"Request failed with status code 500"、"Network Error"、
+    // 测试里的 "network down"）都是英文 —— 把英文技术信息糊到用户脸上还不如给一句人话兜底。
+    const raw = e?.response?.data?.message || e?.message
+    const isUserFacing = typeof raw === 'string' && /[\u4e00-\u9fa5]/.test(raw)
     messages.value.push({
       role: 'assistant',
-      content: '抱歉，AI 服务暂时不可用，请稍后再试。',
+      content: isUserFacing ? raw : '抱歉，AI 服务暂时不可用，请稍后再试。',
       sources: []
     })
   } finally {
