@@ -127,6 +127,34 @@ public class MybatisChatMemoryRepository implements ChatMemoryRepository {
     }
 
     /**
+     * 撤销某会话中最后一条内容匹配的 user 消息 —— 用户中止回答时调用
+     * <p>
+     * <b>这不是 {@link ChatMemoryRepository} 接口的一部分</b>，是给"中止对话"用的扩展方法：
+     * 框架的 {@code ChatMemory} 只有 {@code add/get/clear}，删不了一条消息；而中止场景恰好要
+     * "精确删掉刚写进去的那条提问"（为什么必须删，见
+     * {@link com.solidwaste.ai.mapper.AiMemoryMessageMapper#deleteTrailingUserMessage}）。
+     * <p>
+     * <b>⚠️ 本方法能生效的前提是"记忆无本地缓存"</b>：框架的
+     * {@code MessageWindowChatMemory#get} 每次都直接读仓储，因此删库后下一轮立刻可见。
+     * 若将来换成带缓存的记忆实现，这里会变成"删了库、缓存里还在"。
+     *
+     * @param conversationId 会话ID（{@code user:<userId>}）；为 null/空白时什么都不做
+     * @param content        本轮提问原文；为 null 时什么都不做（无法精确匹配，宁可不动）
+     * @return 实际删除的行数；0 表示没有匹配项（例如匿名用户没有记忆）
+     */
+    public int rollbackTrailingUserMessage(String conversationId, String content) {
+        if (conversationId == null || conversationId.isBlank() || content == null) {
+            return 0;
+        }
+        int deleted = memoryMessageMapper.deleteTrailingUserMessage(conversationId, content);
+        if (deleted > 0) {
+            // 只记会话与条数：提问原文可能就是用户输错的那句话，不进日志
+            log.info("已撤销被中止的提问: conversationId={}, deleted={}", conversationId, deleted);
+        }
+        return deleted;
+    }
+
+    /**
      * 数据库行 → 框架消息对象
      *
      * @return {@code null} 表示该行无法还原（类型未知 / 无内容 / 工具消息），调用方跳过

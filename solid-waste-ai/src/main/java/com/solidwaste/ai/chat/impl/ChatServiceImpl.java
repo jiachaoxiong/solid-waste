@@ -3,16 +3,20 @@ package com.solidwaste.ai.chat.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.chat.ChatService;
+import com.solidwaste.ai.chat.ChatStreamEvent;
+import com.solidwaste.ai.chat.ChatStreamPlan;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.entity.AiConversation;
 import com.solidwaste.ai.mapper.AiConversationMapper;
 import com.solidwaste.ai.memory.AiMemoryKeys;
+import com.solidwaste.ai.memory.MybatisChatMemoryRepository;
 import com.solidwaste.ai.quota.AiEnterpriseRef;
 import com.solidwaste.ai.quota.AiQuotaPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
@@ -22,9 +26,13 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
@@ -135,6 +143,26 @@ public class ChatServiceImpl implements ChatService {
      * {@code recordUsage}（拿到响应之后）。漏掉中间那一步，配额就形同虚设。
      */
     private final AiQuotaPort quotaPort;
+
+    /**
+     * 记忆仓储 —— 唯一用途是「用户中止回答时，把那条提问从记忆里撤销」
+     * <p>
+     * <b>为什么要绕开 {@link ChatMemory} 直接依赖仓储</b>：{@code ChatMemory} 只有
+     * {@code add/get/clear} 三个方法，<b>没有任何"删一条"的能力</b>；而中止场景恰恰需要
+     * "精确删掉最后那条 user 消息"。框架的记忆窗口
+     * （{@code MessageWindowChatMemory}）本身是无缓存、每次读写都走仓储的，
+     * 因此这里直接对仓储做一次定向删除，下一轮 {@code get()} 立刻就能看到结果 ——
+     * 见 {@code MessageWindowChatMemory#get} 只有一行
+     * {@code return this.chatMemoryRepository.findByConversationId(conversationId)}。
+     * <p>
+     * <b>⚠️ 这个结论依赖"记忆无本地缓存"</b>：若将来把记忆实现换成带缓存的版本
+     * （例如为了性能在进程内缓存最近 N 条），本类的撤销会变成"删了库、缓存里还在"，
+     * 表现为"用户明明中止了，AI 下一轮却还在回答那个错问题"。届时必须改成经由抽象删除。
+     * <p>
+     * 注入的是具体类型而不是接口：项目里只有一个记忆实现，且这里需要的正是它的
+     * 扩展方法（{@code ChatMemoryRepository} 接口里没有）。
+     */
+    private final MybatisChatMemoryRepository memoryRepository;
 
     /**
      * 无法确定模型名时的落库占位值
@@ -252,48 +280,16 @@ public class ChatServiceImpl implements ChatService {
         AiEnterpriseRef tenant = quotaPort.resolve(userId);
         quotaPort.assertWithinQuota(tenant);
 
-        // 1. 构建检索过滤条件（可选知识库范围限制）
-        // 如果指定了 kbId > 0，则仅在对应知识库中检索；否则在整个向量库中检索
-        // kbId 是 Long 类型，拼接进表达式不存在注入风险；kb_id 在向量索引中注册为
-        // numeric 字段，因此必须写成 "kb_id == 1" 这种不加引号的数值形式才会命中
-        final String filterExpr = (request.getKbId() != null && request.getKbId() > 0)
-                ? "kb_id == " + request.getKbId()
-                : null;
-
-        // 2. 组装本次调用：QuestionAnswerAdvisor 是 ChatClient 的默认 advisor，
-        //    会自动完成 RAG 全流程 —— 问题向量化 → 向量库检索 Top-K → 上下文增强 → LLM 生成
-        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
-                .system(SYSTEM_PROMPT)
-                .user(question);
-
-        // 2a. 可选的知识库范围过滤：过滤条件通过 advisors 的 param 传入，
-        //     由 advisor 内部解析成向量库的过滤表达式。
-        //     FILTER_EXPRESSION 是 QuestionAnswerAdvisor 约定的上下文键名，不可改名
-        if (filterExpr != null) {
-            spec = spec.advisors(a -> a.param(QuestionAnswerAdvisor.FILTER_EXPRESSION, filterExpr));
-        }
-        // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-K，
-        // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文；
-        // 相似度下限（rag.similarity-threshold）会把"不相关但恰好最近"的片段挡掉，
-        // 但跨领域强相关内容仍可能混入 —— 需要严格隔离时应传 kbId
-
-        // 2b. 多轮记忆：只有登录用户才挂 advisor。会话ID由服务端按 userId 生成，
-        //     不使用前端传来的 sessionId（那个值可被冒用，见 memoryConversationId）。
-        //     ⚠️ 挂 advisor 与传 ConversationId 参数必须成对出现：
-        //     advisor 内部对该参数是硬断言（BaseChatMemoryAdvisor#getConversationId），
-        //     只挂不传会直接抛异常；反过来只传不挂则是无效参数（无人读取）。
-        String conversationId = memoryConversationId(userId);
-        if (conversationId != null) {
-            spec = spec.advisors(chatMemoryAdvisor)
-                    .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId));
-        }
+        // 1~2. 组装本次调用（检索过滤 + 记忆 advisor）—— 与流式路径共用 specOf，
+        //      两条路径的检索范围与记忆挂载规则因此不可能各自漂移
+        ChatClient.ChatClientRequestSpec spec = specOf(question, request.getKbId(), memoryConversationId(userId));
 
         // 3. 发起调用 —— 走到这里才会真正产生 Embedding 与对话生成的费用
         ChatResponse response = spec.call().chatResponse();
 
         // 3a. 事后计量（企业配额）：把本次真实 token 用量累加到企业当月用量。
         //     实现内部会吞掉异常并记 warn —— 费用已经产生，不能因为写统计表失败而让用户拿不到回答。
-        recordUsage(tenant, response);
+        recordUsage(tenant, usageOf(response));
 
         // 4. 从 ChatResponse 中提取 LLM 生成的回答文本
         //    getResult() 取第一个 Generation；若模型一个结果都没返回，这里会 NPE
@@ -305,22 +301,7 @@ public class ChatServiceImpl implements ChatService {
         // 6. 保存对话记录到数据库（便于历史查询和分析）
         //    这是"尽力而为"的留痕：回答已生成且已计费，但落库失败会中断本次返回，
         //    因此调用方不要假设"拿到回答就一定查得到记录"
-        AiConversation conv = new AiConversation();
-        conv.setUserId(userId);
-        conv.setSessionId(request.getSessionId());
-        conv.setQuestion(question);
-        conv.setAnswer(answer);
-        try {
-            // 将引用来源列表序列化为 JSON 字符串存储
-            conv.setSources(objectMapper.writeValueAsString(sources));
-        } catch (JsonProcessingException e) {
-            // 序列化失败时存储空数组，避免整个流程中断
-            // 引用来源只是附加信息，不值得为它丢掉整条对话记录
-            conv.setSources("[]");
-        }
-        // 模型名取自对话模型的配置（不再是硬编码），保证记录与实际使用的模型一致
-        conv.setModel(resolveModelName());
-        conversationMapper.insert(conv);
+        persistConversation(userId, request.getSessionId(), question, answer, sources);
 
         log.info("RAG 回答完成: sessionId={}, sources={}", request.getSessionId(), sources.size());
         return ChatResponseVO.builder()
@@ -328,6 +309,327 @@ public class ChatServiceImpl implements ChatService {
                 .sources(sources)
                 .sessionId(request.getSessionId())
                 .build();
+    }
+
+    /**
+     * 流式对话的前置检查与请求装配（不发请求、不产生费用）
+     * <p>
+     * <b>为什么必须与流本身拆成两步</b>：控制器一旦拿到 {@code SseEmitter}，响应类型就定死为
+     * {@code text/event-stream}，再也无法返回 {@code Result{code}} —— 配额超限的用户会看到
+     * 一条空流，而不是一句"本月 AI 用量已达上限"。因此所有会抛业务异常的检查都要留在这里
+     * 同步完成，见 {@link ChatStreamPlan}。
+     * <p>
+     * 本方法与 {@link #chat} 共用 {@link #specOf}，因此两条路径的
+     * 「检索过滤 + 记忆挂载」规则天然一致；差别只在最后是 {@code call()} 还是 {@code stream()}。
+     *
+     * @param userId  用户ID（未登录为0）
+     * @param request 聊天请求
+     * @return 一次性凭证，交给 {@link #stream(ChatStreamPlan)} 消费
+     * @throws com.solidwaste.common.BusinessException 企业当月用量已达上限时抛出
+     */
+    @Override
+    public ChatStreamPlan prepareStream(Long userId, ChatRequestDTO request) {
+        AiEnterpriseRef tenant = quotaPort.resolve(userId);
+        // 超限时在此抛出：控制器还没创建 SseEmitter，能照常返回 HTTP 200 + 业务码
+        quotaPort.assertWithinQuota(tenant);
+
+        String conversationId = memoryConversationId(userId);
+        ChatClient.ChatClientRequestSpec spec = specOf(request.getQuestion(), request.getKbId(), conversationId);
+        return new ChatStreamPlan(userId, request.getQuestion(), request.getSessionId(),
+                tenant, conversationId, spec);
+    }
+
+    /**
+     * 执行流式对话：逐片下发文本，直到模型说完或被订阅方取消
+     * <p>
+     * <b>取消（用户点"停止"）时的四条行为，缺一条这个功能就是假的</b>：
+     * <ol>
+     *   <li><b>上游真的停</b>：{@code dispose()} 的取消信号沿 Reactor 链传播到 WebClient 的响应流，
+     *       到模型服务的 HTTP 连接随之关闭，模型停止生成 —— 不是"前端不显示了、服务端继续算钱"。</li>
+     *   <li><b>已产生的用量照样记账</b>：流式响应的每帧 usage 是<b>累计值</b>
+     *       （{@code OpenAiChatModel#stream} 用 {@code UsageCalculator.getCumulativeUsage} 逐帧累加），
+     *       所以"最后收到的那一帧"就是中断时刻的真实消耗。不记账等于给"问一半就停"开了免费额度。</li>
+     *   <li><b>那条提问要从记忆里撤销</b>：{@code MessageChatMemoryAdvisor#before} 在<b>订阅时</b>
+     *       就把 user 消息写进记忆，而写 assistant 消息的 {@code after} 挂在聚合器的
+     *       {@code doOnComplete} 上 —— 取消时不会执行。不撤销就会留下"有提问、没回答"的孤立条目，
+     *       下一轮模型得对着它作答。<b>上游报错时同理</b>（{@code after} 一样不会执行），
+     *       因此收尾同时覆盖 {@code CANCEL} 与 {@code ON_ERROR}。</li>
+     *   <li><b>不落库</b>：{@code t_ai_conversation} 记的是"完成的一问一答"，
+     *       半截回答写进去会污染历史与分析口径。</li>
+     * </ol>
+     * <p>
+     * <b>正常结束</b>时：记账 → 落库 → 下发 {@link ChatStreamEvent#TYPE_DONE}。
+     * 落库在流式路径上刻意降级为"尽力而为"（异常只记日志）：回答已一帧帧发给用户了，
+     * 此时抛错只能换来一个"内容其实收到了、界面却报错"的假失败。
+     *
+     * @param plan {@link #prepareStream} 的返回值；冷流，每次订阅都会重新发起真实调用
+     * @return 事件流；被取消后仍有收尾副作用（记账 + 撤销记忆）
+     */
+    @Override
+    public Flux<ChatStreamEvent> stream(ChatStreamPlan plan) {
+        // 全文只用以为"落库"保留一份：每一片已经通过 SSE 发给前端了
+        StringBuilder answer = new StringBuilder();
+        AtomicReference<List<ChatResponseVO.SourceVO>> sourcesRef = new AtomicReference<>(List.of());
+        AtomicReference<Usage> usageRef = new AtomicReference<>();
+        // 收尾只能做一次：正常完成与取消在极端时序下可能都触发（完成帧发出后才到达的取消）
+        AtomicBoolean settled = new AtomicBoolean(false);
+
+        Flux<ChatStreamEvent> events = plan.spec().stream().chatClientResponse()
+                // 侧信道采集：引用来源在 advisor 的 context 里、用量在响应元数据里，
+                // 两者都不属于"要推给前端的文本"，因此只记录、不转成帧
+                .doOnNext(response -> {
+                    captureSources(response, sourcesRef);
+                    captureUsage(response, usageRef);
+                })
+                // 只把非空增量转成帧：模型偶尔会下发空片段（如仅含 role 的首帧），
+                // 转发空片段只会让前端多做一次无意义的响应式更新。
+                // 显式标 <ChatStreamEvent>：handle 的返回类型无法从 void lambda 里推断出来，
+                // 不写会推成 Object 而编译失败
+                .<ChatStreamEvent>handle((response, sink) -> {
+                    String delta = textOf(response);
+                    if (delta != null && !delta.isEmpty()) {
+                        answer.append(delta);
+                        sink.next(ChatStreamEvent.delta(delta));
+                    }
+                })
+                // 聚合器不吞 chunk（MessageAggregator 只在 doOnNext/doOnComplete 做侧效应），
+                // 所以这里拿到的仍是逐个增量，末尾不会多出一段"聚合后的重复全文"
+                .concatWith(Flux.defer(() -> Flux.just(completeStream(plan, answer, sourcesRef, usageRef, settled))));
+
+        return events.doFinally(signalType -> {
+            // 取消（用户点停止 / 关页面）与失败（模型超时、网关 5xx）都必须收尾：
+            // 两者都意味着"这一问没有答案"，而 user 消息在订阅时就已经写进记忆了
+            if (signalType == SignalType.CANCEL || signalType == SignalType.ON_ERROR) {
+                abandonStream(plan, usageRef, settled, signalType);
+            }
+        });
+    }
+
+    /**
+     * 正常结束时的收尾：记账 → 落库 → 生成 done 帧
+     * <p>
+     * 用 {@code settled} 与 {@link #abortStream} 互斥，防止"完成后紧跟一个取消"
+     * 导致同一笔用量被记两次、或落库之后又去撤销记忆。
+     *
+     * @return 要下发的 done 帧；若取消已先一步收尾，则只返回一个无副作用的 done
+     */
+    private ChatStreamEvent completeStream(ChatStreamPlan plan, StringBuilder answer,
+                                           AtomicReference<List<ChatResponseVO.SourceVO>> sourcesRef,
+                                           AtomicReference<Usage> usageRef, AtomicBoolean settled) {
+        List<ChatResponseVO.SourceVO> sources = sourcesRef.get();
+        if (!settled.compareAndSet(false, true)) {
+            // 已由 abortStream 收尾（极窄的竞态窗口），不再重复记账与落库
+            return ChatStreamEvent.done(plan.sessionId(), sources);
+        }
+        recordUsage(plan.tenant(), usageRef.get());
+        try {
+            persistConversation(plan.userId(), plan.sessionId(), plan.question(), answer.toString(), sources);
+        } catch (RuntimeException e) {
+            // 回答已完整下发，此处失败只能留痕：让前端把"已经完整收到"的流标成失败是错误的
+            log.error("流式回答落库失败（回答已完整下发）: sessionId={}", plan.sessionId(), e);
+        }
+        return ChatStreamEvent.done(plan.sessionId(), sources);
+    }
+
+    /**
+     * 未完场时的收尾：按已产生的用量记账、撤销那条提问、不落库
+     * <p>
+     * <b>失败为什么不走另一条路</b>：模型超时/报错时 {@code after} 同样不会执行，
+     * 记忆里同样只剩一条孤立提问 —— 与用户主动中止的后果完全一样，因此收尾也必须一样。
+     * 区别只在日志里体现（取消是正常操作，失败要能被排查到）。
+     * <p>
+     * 与 {@link #completeStream} 通过 {@code settled} 互斥（理由见彼处）。
+     * <p>
+     * 注意：本方法运行在<b>触发取消/错误的那个线程</b>上（通常是 Netty 事件循环或容器回收连接的线程），
+     * 里面有一次同步的数据库删除。它很短，但确实阻塞 —— 因此不要在这里再加任何网络调用。
+     *
+     * @param plan       本次对话的凭证
+     * @param usageRef   最后收到的那一帧（累计）用量；一帧都没收到时为 null
+     * @param settled    收尾互斥标记
+     * @param signalType 触发收尾的信号：{@code CANCEL} 表示用户中止，{@code ON_ERROR} 表示调用失败
+     */
+    private void abandonStream(ChatStreamPlan plan, AtomicReference<Usage> usageRef,
+                               AtomicBoolean settled, SignalType signalType) {
+        if (!settled.compareAndSet(false, true)) {
+            return;
+        }
+        // 已产生的 token 是真实花掉的钱：不记就等于"问一半就停"可以不付费
+        recordUsage(plan.tenant(), usageRef.get());
+        if (plan.conversationId() != null && plan.question() != null) {
+            try {
+                memoryRepository.rollbackTrailingUserMessage(plan.conversationId(), plan.question());
+            } catch (RuntimeException e) {
+                // 撤销失败不影响用户（连接已断），但记忆里会留下一条孤立提问，必须告警
+                log.warn("未完成的对话撤销记忆条目失败: conversationId={}", plan.conversationId(), e);
+            }
+        }
+        if (signalType == SignalType.CANCEL) {
+            log.info("用户中止了流式回答: sessionId={}", plan.sessionId());
+        } else {
+            log.warn("流式回答未能完成（上游错误），已撤销提问: sessionId={}", plan.sessionId());
+        }
+    }
+
+    /**
+     * 组装一次对话请求（检索过滤 + 记忆 advisor）
+     * <p>
+     * <b>两条路径唯一的装配入口</b>：非流式 {@link #chat} 与流式 {@link #prepareStream} 都走这里，
+     * 避免出现"改了流式的检索范围、忘了非流式"这类只在一条路径上发生的偏差。
+     *
+     * @param question       用户问题
+     * @param kbId           知识库范围；null 或 {@code <= 0} 表示不限（在整个向量库中检索）
+     * @param conversationId 记忆会话ID；null 表示不挂记忆（匿名访客）
+     * @return 尚未发起的请求构造器
+     */
+    private ChatClient.ChatClientRequestSpec specOf(String question, Long kbId, String conversationId) {
+        // 如果指定了 kbId > 0，则仅在对应知识库中检索；否则在整个向量库中检索。
+        // kbId 是 Long 类型，拼接进表达式不存在注入风险；kb_id 在向量索引中注册为
+        // numeric 字段，因此必须写成 "kb_id == 1" 这种不加引号的数值形式才会命中
+        final String filterExpr = (kbId != null && kbId > 0) ? "kb_id == " + kbId : null;
+
+        // QuestionAnswerAdvisor 是 ChatClient 的默认 advisor，会自动完成 RAG 全流程 ——
+        // 问题向量化 → 向量库检索 Top-K → 上下文增强 → LLM 生成
+        ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
+                .system(SYSTEM_PROMPT)
+                .user(question);
+
+        // 可选的知识库范围过滤：过滤条件通过 advisors 的 param 传入，
+        // 由 advisor 内部解析成向量库的过滤表达式。
+        // FILTER_EXPRESSION 是 QuestionAnswerAdvisor 约定的上下文键名，不可改名
+        if (filterExpr != null) {
+            spec = spec.advisors(a -> a.param(QuestionAnswerAdvisor.FILTER_EXPRESSION, filterExpr));
+        }
+        // 注意：不加过滤并不等于"不检索"，advisor 依然会在整个向量库中召回 Top-K，
+        // 只是跨知识库混合召回，可能把其他业务领域的片段带进上下文；
+        // 相似度下限（rag.similarity-threshold）会把"不相关但恰好最近"的片段挡掉，
+        // 但跨领域强相关内容仍可能混入 —— 需要严格隔离时应传 kbId
+
+        // 多轮记忆：只有登录用户才挂 advisor。会话ID由服务端按 userId 生成，
+        // 不使用前端传来的 sessionId（那个值可被冒用，见 memoryConversationId）。
+        // ⚠️ 挂 advisor 与传 ConversationId 参数必须成对出现：
+        // advisor 内部对该参数是硬断言（BaseChatMemoryAdvisor#getConversationId），
+        // 只挂不传会直接抛异常；反过来只传不挂则是无效参数（无人读取）。
+        if (conversationId != null) {
+            spec = spec.advisors(chatMemoryAdvisor)
+                    .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId));
+        }
+        return spec;
+    }
+
+    /**
+     * 把一次完整问答写入 {@code t_ai_conversation}
+     * <p>
+     * <b>不做异常兜底</b>：非流式路径上落库失败会中断返回（既有行为，调用方需知晓）；
+     * 流式路径在调用本方法处自行 try/catch —— 两条路径对"落库失败"的处置不同是刻意的：
+     * 流式的回答已经逐帧发给用户了，无法再撤回。
+     * <p>
+     * 引用来源的序列化失败会降级为空数组：它只是附加信息，不值得为它丢掉整条记录。
+     *
+     * @param userId    提问者ID
+     * @param sessionId 会话ID（前端生成、服务端补齐）
+     * @param question  原始问题
+     * @param answer    完整回答（流式路径为所有 delta 拼接的结果）
+     * @param sources   引用来源，非 null
+     * @throws RuntimeException MyBatis 写入失败时原样抛出
+     */
+    private void persistConversation(Long userId, String sessionId, String question,
+                                     String answer, List<ChatResponseVO.SourceVO> sources) {
+        AiConversation conv = new AiConversation();
+        conv.setUserId(userId);
+        conv.setSessionId(sessionId);
+        conv.setQuestion(question);
+        conv.setAnswer(answer);
+        try {
+            // 将引用来源列表序列化为 JSON 字符串存储
+            conv.setSources(objectMapper.writeValueAsString(sources));
+        } catch (JsonProcessingException e) {
+            // 序列化失败时存储空数组，避免整个流程中断
+            conv.setSources("[]");
+        }
+        // 模型名取自对话模型的配置（不再是硬编码），保证记录与实际使用的模型一致
+        conv.setModel(resolveModelName());
+        conversationMapper.insert(conv);
+    }
+
+    /**
+     * 从响应里取 token 用量（取不到时返回 null）
+     *
+     * @param response 模型响应，可为 null
+     * @return 用量对象；响应或元数据缺失时为 null
+     */
+    private Usage usageOf(ChatResponse response) {
+        if (response == null || response.getMetadata() == null) {
+            return null;
+        }
+        return response.getMetadata().getUsage();
+    }
+
+    /**
+     * 从流式响应的一帧里取增量文本
+     * <p>
+     * <b>为什么处处判空</b>：流式响应里存在只有元数据、没有 Generation 的帧
+     * （例如末尾的用量帧），直接 {@code getResult().getOutput()} 会 NPE，
+     * 而那会中断整条流 —— 用户正在看的回答会突然断在半句。
+     *
+     * @param response 流式响应帧，可为 null
+     * @return 增量文本；该帧不含文本时返回 null
+     */
+    private String textOf(ChatClientResponse response) {
+        if (response == null || response.chatResponse() == null) {
+            return null;
+        }
+        ChatResponse chatResponse = response.chatResponse();
+        if (chatResponse.getResult() == null || chatResponse.getResult().getOutput() == null) {
+            return null;
+        }
+        return chatResponse.getResult().getOutput().getText();
+    }
+
+    /**
+     * 采集流式响应里的引用来源
+     * <p>
+     * 来源写在<b>请求上下文</b>（{@code ChatClientResponse#context()}）而不是响应元数据里：
+     * 流式下 {@code QuestionAnswerAdvisor#after} 只在收到 finishReason 的那一帧被调用
+     * （见 {@code BaseAdvisor#adviseStream}），而上下文从 {@code before} 起就带着检索结果，
+     * 因此读上下文比读某一帧的元数据更稳。
+     *
+     * @param response 流式响应帧，可为 null
+     * @param ref      采集结果写回这里；只在真的取到非空检索结果时覆盖，
+     *                 避免后续不带 context 的帧把已取到的来源冲掉
+     */
+    private void captureSources(ChatClientResponse response, AtomicReference<List<ChatResponseVO.SourceVO>> ref) {
+        if (response == null || response.context() == null) {
+            return;
+        }
+        Object docs = response.context().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
+        if (docs instanceof List<?> list && !list.isEmpty()) {
+            ref.set(toSources(list));
+        }
+    }
+
+    /**
+     * 采集流式响应里的 token 用量（累计值，保留最新的非空值）
+     * <p>
+     * 流式下每帧的 usage 是<b>累计</b>而不是增量（见 {@code OpenAiChatModel#stream} 中对
+     * {@code UsageCalculator.getCumulativeUsage} 的调用），因此直接覆盖即可 ——
+     * 取"最新的非零值"而不是累加，否则会成倍虚增。
+     * <p>
+     * 若模型服务没有返回用量（例如网关不支持 {@code stream_options.include_usage}），
+     * 这里永远采不到值，最终按 0 token 记账 —— 与 {@link #recordUsage} 的既有口径一致。
+     *
+     * @param response 流式响应帧，可为 null
+     * @param ref      用量写回这里
+     */
+    private void captureUsage(ChatClientResponse response, AtomicReference<Usage> ref) {
+        Usage usage = usageOf(response == null ? null : response.chatResponse());
+        if (usage == null) {
+            return;
+        }
+        int prompt = usage.getPromptTokens() == null ? 0 : usage.getPromptTokens();
+        int completion = usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens();
+        if (prompt > 0 || completion > 0) {
+            ref.set(usage);
+        }
     }
 
     /**
@@ -395,17 +697,16 @@ public class ChatServiceImpl implements ChatService {
      * <b>注意计量口径</b>：若本次回答触发了 function calling（工具调用），
      * 一次用户提问在服务端可能对应多次模型调用，而这里记录的是<b>最终一次响应</b>报告的用量。
      * 也就是说工具调用链路的 token 会被低估 —— 这是当前实现已知的口径限制，不是遗漏。
+     * 流式路径同样受此限制：用量取自"最后收到的那一帧"的累计值，
+     * 多轮内部调用（工具往返）之间不累加。
      *
-     * @param tenant   本次对话归属的企业；为 null（匿名/管理员/未完善企业资料）时直接返回
-     * @param response 模型响应，可为 null（防御性）
+     * @param tenant 本次对话归属的企业；为 null（匿名/管理员/未完善企业资料）时直接返回
+     * @param usage  模型报告的 token 用量，可为 null（防御性：网关可能不返回）
      */
-    private void recordUsage(AiEnterpriseRef tenant, ChatResponse response) {
+    private void recordUsage(AiEnterpriseRef tenant, Usage usage) {
         if (tenant == null) {
             return;
         }
-        Usage usage = (response == null || response.getMetadata() == null)
-                ? null
-                : response.getMetadata().getUsage();
         if (usage == null) {
             log.warn("模型未返回 token 用量，本次按 0 token 记账（请求数仍会 +1）: tenant={}/{}",
                     tenant.type(), tenant.id());
@@ -490,6 +791,24 @@ public class ChatServiceImpl implements ChatService {
             log.debug("响应级元数据中没有检索结果, metadataKeys={}", response.getMetadata().keySet());
             return List.of();
         }
+        return toSources(docs);
+    }
+
+    /**
+     * 把检索到的文档列表转成前端展示用的引用来源
+     * <p>
+     * 从 {@link #extractSources} 中抽出，供<b>非流式与流式两条路径共用</b>：
+     * 两者取到文档的容器不同（前者在响应级元数据，后者在请求上下文），
+     * 但"文档 → 来源VO"的映射规则必须完全一致，否则同一份知识库在两种模式下
+     * 会显示成不同的文件名与相似度。
+     *
+     * @param docs 检索结果，元素可能是任意类型
+     *             <p>
+     *             非 {@code Document} 的元素会被<b>静默丢弃</b>：框架换实现时宁可少显示一条来源，
+     *             也不能让整次回答因为 {@link ClassCastException} 而失败。
+     * @return 引用来源列表；恒为非 null（无 {@code Document} 元素时为空列表）
+     */
+    private List<ChatResponseVO.SourceVO> toSources(List<?> docs) {
         return docs.stream()
                 // 过滤出 Document 类型，再用受检的 Class#cast 转换
                 // 用 instanceof 过滤而非直接强转，避免框架更换实现后抛 ClassCastException

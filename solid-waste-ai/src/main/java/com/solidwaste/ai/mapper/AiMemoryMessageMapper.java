@@ -67,4 +67,31 @@ public interface AiMemoryMessageMapper extends BaseMapper<AiMemoryMessage> {
     /** 删除某会话的全部消息（"一键清空记忆"与 {@code saveAll} 的重写语义都用它） */
     @Delete("DELETE FROM t_ai_memory_message WHERE conversation_id = #{conversationId}")
     int deleteByConversationId(@Param("conversationId") String conversationId);
+
+    /**
+     * 撤销某会话中最后一条内容匹配的 user 消息（用户中止回答时用）
+     * <p>
+     * <b>为什么需要它</b>：{@code MessageChatMemoryAdvisor#before} 在<b>订阅时</b>就把本轮提问
+     * 写进记忆，而写回答的 {@code after} 挂在流式聚合器的 {@code doOnComplete} 上 ——
+     * 用户点"停止"导致订阅被取消时 {@code after} 不会执行，于是记忆里留下一条
+     * 「有提问、没回答」的孤立条目。下一轮模型会对着它作答，上下文直接被带偏。
+     * <p>
+     * <b>为什么带 {@code content} 条件而不是只删"最后一条 user 消息"</b>：
+     * 同一用户可能并发发起两次提问（两个标签页），只按"最后一条"删会误删别人的提问；
+     * 加上内容匹配后，删掉的一定是"内容与本轮问题相同"的那条。
+     * 极端情况下并发两次相同问题会删到另一条 —— 内容一致，对上下文无实质影响。
+     * <p>
+     * <b>为什么用 {@code ORDER BY id DESC LIMIT 1}</b>：MySQL 的
+     * {@code DELETE ... ORDER BY ... LIMIT} 是单语句原子操作，不会出现
+     * "先查后删"之间被并发插入挤掉的窗口。{@code id} 是自增主键，
+     * 与读消息时的排序口径（{@code ORDER BY id}）一致。
+     *
+     * @param conversationId 会话ID（当前为 {@code user:<userId>}）
+     * @param content        本轮提问原文；必须与落库时<b>完全一致</b>（记忆里存的就是原文）
+     * @return 实际删除的行数：0 表示没找到（如匿名用户、或消息已被窗口挤出）
+     */
+    @Delete("DELETE FROM t_ai_memory_message WHERE conversation_id = #{conversationId} "
+            + "AND message_type = 'USER' AND content = #{content} ORDER BY id DESC LIMIT 1")
+    int deleteTrailingUserMessage(@Param("conversationId") String conversationId,
+                                  @Param("content") String content);
 }

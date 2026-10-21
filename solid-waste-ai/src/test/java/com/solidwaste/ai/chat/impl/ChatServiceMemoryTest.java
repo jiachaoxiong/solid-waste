@@ -3,7 +3,7 @@ package com.solidwaste.ai.chat.impl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.mapper.AiConversationMapper;
-import com.solidwaste.ai.quota.AiQuotaPort;
+import com.solidwaste.ai.memory.MybatisChatMemoryRepository;
 import com.solidwaste.ai.quota.AiQuotaPort;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -83,7 +83,9 @@ class ChatServiceMemoryTest {
         ChatClient chatClient = ChatClient.builder(chatModel).build();
         // 企业配额端口用桩：resolve 未打桩即返回 null（不计量），本类不关心计费
         service = new ChatServiceImpl(chatClient, chatModel, mock(AiConversationMapper.class),
-                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class));
+                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class),
+                // 记忆仓储只在"用户中止回答"时被用来撤销提问；本类不覆盖中止场景
+                mock(MybatisChatMemoryRepository.class));
     }
 
     /**
@@ -200,7 +202,8 @@ class ChatServiceMemoryTest {
                         .build())
                 .build();
         ChatServiceImpl svc = new ChatServiceImpl(chatClient, chatModel, mock(AiConversationMapper.class),
-                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class));
+                new ObjectMapper(), chatMemory, memoryAdvisor, mock(AiQuotaPort.class),
+                mock(MybatisChatMemoryRepository.class));
 
         svc.chat(7L, buildRequest("危险废物怎么转移？", "s1", null));
         svc.chat(7L, buildRequest("那需要准备什么材料？", "s1", null));

@@ -55,5 +55,14 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!--
+            流式对话的"取消"语义只能用 StepVerifier 精确表达（thenCancel + 断言取消之后
+            的收尾副作用）。reactor-core 本身不带它，版本由 Spring Boot BOM 统一管理。
+        -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

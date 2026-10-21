@@ -2,6 +2,8 @@ package com.solidwaste.ai.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.chat.ChatService;
+import com.solidwaste.ai.chat.ChatStreamEvent;
+import com.solidwaste.ai.chat.ChatStreamPlan;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.dto.KnowledgeBaseDTO;
@@ -26,16 +28,20 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.publisher.Flux;
 
 import java.time.Duration;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -220,6 +226,88 @@ class AiControllerTest {
                             .content(objectMapper.writeValueAsString(requestDTO)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200));
+        }
+    }
+
+    /**
+     * 流式对话接口（{@code POST /api/public/ai/chat/stream}）
+     * <p>
+     * <b>本组用例守护的是一条不能颠倒的顺序</b>：限流 → 配额预检 → 才允许开启 SSE。
+     * 一旦顺序反了，超限/超配额的用户会收到一条空流而不是可读提示，
+     * 而 HTTP 层看不出任何异常（200 + {@code text/event-stream}）。
+     */
+    @Nested
+    @DisplayName("流式对话接口")
+    class ChatStreamApi {
+
+        /**
+         * 正常路径：返回 {@link SseEmitter}（不是 {@code Result}），并开始消费服务的流。
+         * <p>
+         * 直接调用控制器方法而不是走 MockMvc：SSE 的写入依赖真实的 Servlet 异步机制，
+         * 本用例要验证的是"返回了流 + 已订阅"，而不是 Web 容器行为。
+         */
+        @Test
+        @DisplayName("流式对话 - 返回 SseEmitter 并订阅回答流")
+        void shouldReturnSseEmitterAndSubscribe() {
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("流式问一句");
+            requestDTO.setSessionId("stream-session");
+
+            ChatStreamPlan plan = mock(ChatStreamPlan.class);
+            when(chatService.prepareStream(eq(0L), any(ChatRequestDTO.class))).thenReturn(plan);
+            when(chatService.stream(plan)).thenReturn(Flux.just(
+                    ChatStreamEvent.delta("固废"),
+                    ChatStreamEvent.done("stream-session", List.of())));
+
+            SseEmitter emitter = aiController.chatStream(requestDTO, new MockHttpServletRequest());
+
+            assertThat(emitter).isNotNull();
+            verify(chatService).stream(plan);
+        }
+
+        /**
+         * 配额超限：必须在开启 SSE <b>之前</b>抛出，从而仍返回项目约定的
+         * HTTP 200 + {@code Result{code:429}}。
+         * <p>
+         * 若哪天有人把预检挪进了流内部，这条断言会立即失败 —— 那正是"用户只看到空流，
+         * 却不知道是企业额度用完了"的故障。
+         */
+        @Test
+        @DisplayName("流式对话 - 配额超限时返回业务码而不是空流")
+        void shouldReturnBusinessCodeWhenQuotaExceeded() throws Exception {
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("超配额了还问");
+            requestDTO.setSessionId("stream-session");
+
+            when(chatService.prepareStream(any(), any(ChatRequestDTO.class)))
+                    .thenThrow(new BusinessException(429, "本月 AI 用量已达上限"));
+
+            mockMvc.perform(post("/api/public/ai/chat/stream")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(requestDTO)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(429))
+                    .andExpect(jsonPath("$.message").value("本月 AI 用量已达上限"));
+
+            // 预检失败时绝不能去订阅模型
+            verify(chatService, never()).stream(any());
+        }
+
+        /** 限流最优先：连配额预检都不该执行，更不该产生任何模型费用 */
+        @Test
+        @DisplayName("流式对话 - 限流优先于一切，返回 429")
+        void shouldRateLimitBeforePreflight() throws Exception {
+            when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class))).thenReturn(-1L);
+
+            ChatRequestDTO requestDTO = new ChatRequestDTO();
+            requestDTO.setQuestion("刷屏");
+
+            mockMvc.perform(post("/api/public/ai/chat/stream")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(requestDTO)))
+                    .andExpect(status().isTooManyRequests());
+
+            verify(chatService, never()).prepareStream(any(), any());
         }
     }
 

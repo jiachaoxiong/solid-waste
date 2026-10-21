@@ -92,6 +92,14 @@ spring:
           model: deepseek-flash
           temperature: 0.7
           max-tokens: 2048
+          # ★ 流式对话必须让模型回传 token 用量，否则企业配额会按 0 token 记账。
+          #   非流式响应本来就带 usage；流式默认不带，需要 OpenAI 协议的
+          #   stream_options.include_usage。Spring AI 的这个开关就是它。
+          #   ⚠️ 取值 false 时流式仍可用，但 t_ai_usage_monthly 只会累计请求数、
+          #      token 恒为 0 —— 表现为"配额明明开着，却怎么都用不完"。
+          #   ⚠️ 若某个 OpenAI 兼容网关不认识 stream_options，会直接返回 400，
+          #      那时应把它关掉，而不是去改代码。
+          stream-usage: true
       # ===== 通义千问 Embedding（同一套 OpenAI 兼容协议，但连接不同）=====
       # ★ 这里用的是 Spring AI 1.1.6 的 per-model 连接覆盖：
       #   OpenAIAutoConfigurationUtil#resolveConnectionProperties 会优先取

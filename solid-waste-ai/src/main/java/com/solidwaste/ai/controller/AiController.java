@@ -1,6 +1,8 @@
 package com.solidwaste.ai.controller;
 
 import com.solidwaste.ai.chat.ChatService;
+import com.solidwaste.ai.chat.ChatStreamEvent;
+import com.solidwaste.ai.chat.ChatStreamPlan;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.dto.KnowledgeBaseDTO;
@@ -19,14 +21,21 @@ import com.solidwaste.common.util.RedisRateLimiter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.Disposable;
+import reactor.core.scheduler.Schedulers;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * AI 功能 REST 控制器 —— 智能客服 + 知识库管理
@@ -64,6 +73,7 @@ import java.util.UUID;
  * 本控制器<b>不做参数校验</b>，空问题、超大文件、不存在的 ID 都会被直接透传到 Service 层，
  * 参数层面的兜底需要在此处或 Service 层自行补足。
  */
+@Slf4j
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
@@ -94,6 +104,26 @@ public class AiController {
      * 避免不同业务共用同一计数器。修改前缀会使已有计数立即失效（等同于放行一轮）。
      */
     private static final String ANON_CHAT_KEY_PREFIX = "rate:ai:chat:";
+
+    /**
+     * 流式对话的 SSE 超时（毫秒）
+     * <p>
+     * 语义是"<b>整个流的生命期上限</b>"，不是"两次数据之间的间隔"：从客户端连上到流结束
+     * 超过这个时间，容器会触发 {@code onTimeout}，此时必须<b>主动取消上游</b>
+     * （见 {@link #chatStream}），否则模型还在生成、token 还在计费，而用户早就不在看了。
+     * <p>
+     * 取 120 秒是"够一次带工具调用的长回答、又不至于让僵尸连接长期占着容器线程"的折中。
+     * 注意配置里没有对应的可调项：改它需要重新编译。
+     */
+    private static final long STREAM_TIMEOUT_MILLIS = 120_000L;
+
+    /**
+     * 流已经开始后才失败时，下发给前端的兜底提示
+     * <p>
+     * <b>刻意不带上异常信息</b>：这一帧会直接显示在用户气泡里，而模型地址、密钥片段、
+     * 内部类名都可能出现在异常消息中。真正的失败原因只进服务端日志（见 {@link #chatStream}）。
+     */
+    private static final String STREAM_ERROR_MESSAGE = "AI 服务暂时不可用，请稍后再试";
 
     /**
      * AI 对话服务（构造器注入）
@@ -209,6 +239,130 @@ public class AiController {
             request.setSessionId(UUID.randomUUID().toString());
         }
         return Result.ok(chatService.chat(currentUserIdOrAnonymous(), request));
+    }
+
+    /**
+     * AI 智能客服对话（<b>流式</b>，公开接口，无需登录） —— 边生成边下发，可被用户中途打断
+     * <p>
+     * <b>为什么需要它</b>：非流式的 {@link #chat} 必须等模型把整段回答生成完才能返回。
+     * 用户一旦"输错了内容"，在长达十几秒的等待里既发不出新问题、也停不下这次生成 ——
+     * 只能看着错误的问题烧掉企业的 token 配额。本接口把回答切成多帧实时下发，
+     * 前端据此既能"边出字边看"，也能在点「停止」时让生成<b>真的停下</b>。
+     * <p>
+     * <b>打断是怎么生效的（链路必须完整，断一环就退化成"只是不显示了"）</b>：
+     * <ol>
+     *   <li>浏览器 {@code abort()} → 客户端关闭连接；</li>
+     *   <li>容器发现连接不可写 → 本方法里的 {@code sendEvent} 返回 false → {@code dispose()}；</li>
+     *   <li>取消信号沿 Reactor 链传到 WebClient → 到模型服务的 HTTP 连接关闭 → <b>模型停止生成</b>；</li>
+     *   <li>{@code ChatService#stream} 的 {@code doFinally(CANCEL)} 收尾：
+     *       按已产生的用量记账、把这次提问从记忆里撤销、不落库。</li>
+     * </ol>
+     * 第 4 步里的"记账"尤其容易被忽略：已生成的 token 是真实花掉的钱，
+     * 不算就等于给"问一半就停"开了免费额度。
+     * <p>
+     * <b>⚠️ 响应体不是 {@code Result}</b>：成功时是 {@code text/event-stream}，
+     * 每帧 {@code data} 是一个 JSON（见 {@link ChatStreamEvent}）。这是本项目唯一的例外，
+     * 原因是流一旦开始就无法再改回 JSON 信封。
+     * <p>
+     * <b>但业务失败仍然遵守项目约定</b>：限流（429）、配额超限（200 + 业务码）都发生在
+     * 创建 {@code SseEmitter} <b>之前</b>，因此前端拿到的仍是一个正常的 {@code Result} JSON ——
+     * 前端就是靠"响应头不是 event-stream"来区分这两种情况的。这个顺序不能动：
+     * 一旦先建 emitter 再检查，超配额的用户会收到一条空流，而不是一句可读的提示。
+     * <p>
+     * 注意：与非流式接口<b>共用同一个限流计数器</b>（同一个 IP 前缀），
+     * 因此"流式刷一轮 + 非流式刷一轮"不会得到双倍配额。
+     *
+     * @param request     包含问题、会话ID、可选的知识库ID；缺 sessionId 时自动补 UUID
+     * @param httpRequest 原始 HTTP 请求，仅用于取客户端 IP
+     * @return SSE 发射器：由 Spring MVC 异步处理，本方法<b>立即</b>返回，
+     *         之后的数据帧在订阅回调里逐步写出
+     * @throws RateLimitExceededException 该 IP 超过限额时抛出（HTTP 429，此时尚未开启 SSE）
+     * @throws com.solidwaste.common.BusinessException 配额超限时抛出（HTTP 200 + 业务码，尚未开启 SSE）
+     */
+    @PostMapping("/public/ai/chat/stream")
+    public SseEmitter chatStream(@RequestBody ChatRequestDTO request, HttpServletRequest httpRequest) {
+        // 限流与 sessionId 兜底：与非流式接口完全一致，且都必须发生在开启 SSE 之前
+        String clientIp = resolveClientIp(httpRequest);
+        if (rateLimiter.tryAcquire(ANON_CHAT_KEY_PREFIX + clientIp, ANON_CHAT_LIMIT, ANON_CHAT_WINDOW) < 0) {
+            throw new RateLimitExceededException("请求过于频繁，请稍后再试");
+        }
+        if (request.getSessionId() == null || request.getSessionId().isBlank()) {
+            request.setSessionId(UUID.randomUUID().toString());
+        }
+
+        // 配额等"会抛业务异常"的检查必须在这里同步做完 —— 一旦返回 SseEmitter，
+        // 响应头就是 text/event-stream，再也无法返回 Result{code}（详见 ChatStreamPlan）
+        ChatStreamPlan plan = chatService.prepareStream(currentUserIdOrAnonymous(), request);
+
+        SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MILLIS);
+        AtomicReference<Disposable> subscription = new AtomicReference<>();
+
+        // publishOn(boundedElastic)：增量到达时线程来自 Netty 事件循环，而 emitter.send 是
+        // 同步写 Servlet 输出流 —— 客户端一慢就会阻塞，绝不能占着事件循环线程
+        subscription.set(chatService.stream(plan)
+                .publishOn(Schedulers.boundedElastic())
+                .subscribe(
+                        event -> {
+                            if (!sendEvent(emitter, event)) {
+                                // 连接已断：立即取消上游，而不是继续把剩下的回答生成完
+                                disposeQuietly(subscription);
+                            }
+                        },
+                        error -> {
+                            // 详细原因只进日志：这一帧会被直接显示在用户气泡里
+                            log.warn("流式对话中途失败: sessionId={}", plan.sessionId(), error);
+                            sendEvent(emitter, ChatStreamEvent.error(STREAM_ERROR_MESSAGE));
+                            emitter.complete();
+                        },
+                        emitter::complete));
+
+        // 连接结束（正常完成 / 客户端断开）后释放订阅：客户端断开时这一步就是"停止生成"的起点
+        emitter.onCompletion(() -> disposeQuietly(subscription));
+        emitter.onTimeout(() -> {
+            // 超时同样必须取消上游，否则模型会继续算完、继续计费，而用户早已不在看
+            disposeQuietly(subscription);
+            emitter.complete();
+        });
+        emitter.onError(error -> disposeQuietly(subscription));
+        return emitter;
+    }
+
+    /**
+     * 向 SSE 连接写一帧
+     * <p>
+     * <b>为什么把异常吞掉而不是往外抛</b>：客户端断开（关页面、点停止、切网络）是<b>正常业务事件</b>，
+     * 不是故障。若让它冒泡，只会在日志里制造一堆"流式对话中途失败"的假告警，
+     * 掩盖真正的模型错误。返回 false 让调用方据此取消订阅，才是正确处置。
+     *
+     * @param emitter 目标连接
+     * @param event   要下发的一帧
+     * @return {@code true} 写入成功；{@code false} 表示连接已不可写（调用方应 dispose）
+     */
+    private boolean sendEvent(SseEmitter emitter, ChatStreamEvent event) {
+        try {
+            // 显式指定 JSON 类型：帧内容是对象，交给 Jackson 序列化，
+            // 且字符串里的换行会被转义成 \n，不会把一帧拆成多行破坏 SSE 格式
+            emitter.send(SseEmitter.event().data(event, MediaType.APPLICATION_JSON));
+            return true;
+        } catch (IOException | IllegalStateException e) {
+            // IOException：连接已断；IllegalStateException：emitter 已完成（超时/已完成后再写）
+            return false;
+        }
+    }
+
+    /**
+     * 取消上游订阅（幂等、线程安全）
+     * <p>
+     * 会并发调用：{@code onCompletion}/{@code onTimeout}/{@code onError} 与"写帧失败"都可能触发，
+     * 而 {@code subscription} 在极早断开时还可能仍是 null。
+     *
+     * @param subscription 持有订阅的引用；可为空
+     */
+    private void disposeQuietly(AtomicReference<Disposable> subscription) {
+        Disposable disposable = subscription.get();
+        if (disposable != null && !disposable.isDisposed()) {
+            disposable.dispose();
+        }
     }
 
     /**

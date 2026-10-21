@@ -2,6 +2,7 @@ package com.solidwaste.ai.chat;
 
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
+import reactor.core.publisher.Flux;
 
 /**
  * AI 智能客服服务接口 —— RAG 增强对话
@@ -59,6 +60,47 @@ public interface ChatService {
      *         由全局异常处理器兜底，调用方若要给出更友好的提示需自行捕获。
      */
     ChatResponseVO chat(Long userId, ChatRequestDTO request);
+
+    /**
+     * 流式对话的「前置检查 + 请求装配」—— 不发任何请求、不产生费用
+     * <p>
+     * <b>为什么单独拆出来</b>：流式接口一旦开始写 SSE，响应头就已发出，
+     * 无法再返回本项目的 {@code Result{code}} 业务错误。因此所有<b>会抛业务异常</b>
+     * 的检查（目前是企业配额）必须在这一步同步完成，通过了才允许开启流。
+     * <p>
+     * 本方法只做本地/数据库判断，<b>不调用 Embedding、不调用对话模型</b>，
+     * 因此调用它本身是免费的；漏调用的后果是配额形同虚设（超限也能开始生成）。
+     * <p>
+     * 注意：返回值绑定了一个只能消费一次的请求构造器，见 {@link ChatStreamPlan}。
+     *
+     * @param userId  用户ID（未登录为0），语义与 {@link #chat} 完全一致
+     * @param request 聊天请求，不可为 null；{@code sessionId} 建议由调用方先行补齐
+     * @return 已通过前置检查、可直接交给 {@link #stream(ChatStreamPlan)} 的凭证
+     * @throws com.solidwaste.common.BusinessException 企业当月用量已达配额上限时抛出
+     *         （由全局异常处理器转成 HTTP 200 + 业务码，此时尚未开启 SSE）
+     */
+    ChatStreamPlan prepareStream(Long userId, ChatRequestDTO request);
+
+    /**
+     * 执行流式对话 —— 逐片返回文本，直到模型说完了或<b>订阅被取消</b>
+     * <p>
+     * <b>取消语义（本次改造的核心）</b>：调用方 {@code dispose()} 掉订阅后，
+     * 取消信号会沿 Reactor 链向上传播，最终关闭到模型服务的 HTTP 连接 ——
+     * 模型的生成<b>真的会停下</b>，而不是"前端不再显示、服务端继续算钱"。
+     * 取消时本方法会做两件收尾：按已产生的用量记账、把这次提问从记忆里撤销
+     * （避免留下一条没有回答的孤立提问）。
+     * <p>
+     * <b>正常结束</b>时依次：记账 → 落库 {@code t_ai_conversation} → 发出
+     * {@link ChatStreamEvent#TYPE_DONE} 帧（携带引用来源）。
+     * <p>
+     * <b>⚠️ 错误位置决定前端能否读到原因</b>：模型调用失败发生在流开始<b>之后</b>，
+     * 前端只会收到一个 {@link ChatStreamEvent#TYPE_ERROR} 帧，而不是 HTTP 错误码。
+     *
+     * @param plan {@link #prepareStream} 的返回值，不可为 null 且只能使用一次
+     * @return 冷流（每次订阅都会重新发起一次真实调用），由调用方负责订阅与取消；
+     *         为空流表示模型一个字都没输出（不是错误，前端会显示兜底文案）
+     */
+    Flux<ChatStreamEvent> stream(ChatStreamPlan plan);
 
     /**
      * 清空某个用户的对话记忆 —— 让 AI「忘记」与该用户的先前对话

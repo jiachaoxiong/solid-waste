@@ -888,3 +888,82 @@
   cacheDir:<TEMP 目录>, resolve:{ preserveSymlinks:true, alias:{'@':src} } })` ——
   `preserveSymlinks` 跳过 realpath 里的 `net use` 子进程、`cacheDir` 避开 `node_modules` 写入，两者缺一不可。
   （本项目里更省事的做法仍是**提权后**直接 `node node_modules/vitest/vitest.mjs run`。）
+
+# AI 流式输出与「停止生成」（2026-10-21）
+
+起因是产品侧的一个真实体验缺陷：**用户输错了内容，只能等模型把整段回答生成完**。
+之前的实现是全链路阻塞的 —— 后端 `spec.call()` 一次性返回，前端是普通 axios POST，
+生成期间输入框与发送按钮都被 `:disabled` 锁死。于是用户既发不出新问题，也停不下这次生成，
+只能看着错误的问题继续消耗企业 token 配额。
+
+## 一、做了什么
+
+| 能力 | 落地 |
+| --- | --- |
+| 流式下发 | 新接口 `POST /api/public/ai/chat/stream`（`SseEmitter`）；`ChatService#prepareStream` + `#stream` 返回 `Flux<ChatStreamEvent>`（`delta` / `done` / `error` 三种帧） |
+| 真正能打断 | 前端 `fetch` + `ReadableStream` + `AbortController`；点「停止」→ 关闭连接 → 服务端 `dispose()` 订阅 → 取消传播到 WebClient → **到模型服务的 HTTP 连接关闭** |
+| 中止也要记账 | 流式每帧的 `usage` 是**累计值**，取最后一帧即为中断时刻的真实消耗，照样写进 `t_ai_usage_monthly` |
+| 中止不留脏记忆 | `MybatisChatMemoryRepository#rollbackTrailingUserMessage`：删掉这次"只有提问、没有回答"的条目（`before` 订阅时就写入了提问，而写回答的 `after` 只在正常完成时执行） |
+| 半截回答不落库 | `t_ai_conversation` 只记"完成的一问一答"；中止/失败只记日志 |
+| 前端交互 | 生成中「发送」变「停止」；输入框**保持可用**（可先把正确问题敲好，停止后立刻回车重发）；被中止的气泡保留已生成文字并标注「已停止生成」 |
+
+## 二、关键设计决策（含理由）
+
+| 决策 | 做法 | 理由 |
+| --- | --- | --- |
+| 必须流式，不能只做"前端 abort" | 换成 SSE，取消沿 Reactor 链路传播 | 只 abort 前端 HTTP 请求时，服务端的同步调用**照常跑完**：token 照烧、记忆照写、记录照落库 —— 那是"看起来停了"，不是停了 |
+| 前置检查必须留在 SSE 之外 | `prepareStream` 同步执行配额检查并抛业务异常 | 一旦返回 `SseEmitter`，响应头就是 `text/event-stream`，**再也回不到** `Result{code}`；顺序反了，超配额用户会收到一条空流 |
+| 不用 SSE 的 `event:` 名分发类型 | 类型放在 JSON 的 `type` 字段里 | 请求要带 JSON body 与 `Authorization`，用不了 `EventSource`；既然都要手工解析，就只维护一套解析逻辑 |
+| 流式用量取"最后一帧"而不是相加 | `captureUsage` 覆盖式写入 | 每帧 `usage` 是累计值（`UsageCalculator.getCumulativeUsage`），相加会成倍虚增配额消耗 |
+| 中止时**不删**已花的钱 | 仍调用 `recordUsage` | 否则"问一半就停"= 免费额度，配额形同虚设 |
+| 中止时**要删**那条提问 | 定向 `DELETE ... ORDER BY id DESC LIMIT 1`，带 `content` 匹配 | `ChatMemory` 只有 `add/get/clear`，没有"删一条"；不加 `content` 条件会误删并发请求的另一个问题 |
+| 失败与中止走同一套收尾 | `doFinally` 同时处理 `CANCEL` 与 `ON_ERROR` | 上游报错时 `after` 同样不执行，留下的也是孤立提问 —— 后果一样，处置就必须一样 |
+| 落库失败降级为日志（仅流式） | `completeStream` 内 try/catch | 回答已逐帧发给用户了，此时抛错只能换来"内容收到了、界面却报错"的假失败 |
+| 保留非流式接口 | `POST /api/public/ai/chat` 原样保留 | 它是最简单的调用方式（curl / 脚本 / 单测），且可作为代理不支持 SSE 时的退路；两条路径共用 `specOf`，避免检索范围/记忆挂载规则各自漂移 |
+
+## 三、验证（可复现）
+
+- 后端全量：**408 个用例 / 0 失败 / 0 错误**（137 份 surefire 报告；此前 396）。
+- 前端全量：**174 个用例 / 17 个文件全绿**（此前 160 / 16）。
+- 新增单测：`ChatServiceImplStreamTest`（9 例：增量顺序、累计用量、正常完成写记忆、空流仍下发 done、
+  取消时记账+撤销+不落库、取消后记忆只剩提问、匿名不碰记忆、上游报错同样撤销、配额超限不产生模型调用）、
+  `AiControllerTest$ChatStreamApi`（3 例：返回 `SseEmitter` 并订阅、配额超限仍返回业务码而非空流、限流优先于预检）、
+  `sse.test.js`（8 例：拆包、粘包、CRLF、`data:` 无空格、心跳与非 JSON 容错、多行 data）、
+  `AiChatWidget.test.js` 新增 5 例（增量上屏、输入框不被锁、点停止后保留并标注、停止后可立刻重发、新建会话先中止）。
+- 反事实（把修复回退后测试必须失败，实测失败数；每条回退后均按 SHA256 校验已逐字节还原）：
+  1. 前端 `stopGenerating` 不再 `abort()` → `AiChatWidget` **4/16 失败**；
+  2. 后端去掉 `rollbackTrailingUserMessage` 调用 → **2 例失败 + 1 例超时错误**（取消 / 上游报错）；
+  3. 用量改成"逐帧相加" → `shouldRecordCumulativeUsageOfLastChunk` **1/9 失败**；
+  4. 中止时把半截回答也落库 → 两个"不落库"断言 **2/9 失败**。
+
+## 四、还没做的（诚实清单）
+
+- **真实 key 未端到端验证**：本机没有可用密钥，`stream-usage: true` 是否被网关接受、模型是否真的在
+  abort 后停止计费，都还需要一次真机联调（建议：连问两轮后查 `t_ai_usage_monthly`，再问一轮中途停止，
+  确认 token 增量小于完整回答）。
+- **半截回答只留在浏览器里**：刷新即丢，`t_ai_conversation` 不记录未完成的问答 —— 这是刻意的，
+  但也意味着"我刚才停掉的答案"无法回看。
+- **中止后无法"续写"**：只能重新提问，不支持"从刚才停的位置继续"。
+- **没有流式下的首字超时（TTFT）保护**：模型迟迟不吐第一个字时，用户只能干等或自己点停止；
+  服务端没有"超时未产字就自动放弃"的机制（只有 120s 的整体超时）。
+- **`useChatStore.js` 仍是非流式**：该 store 目前无人引用，本次只补了警示注释，没有改造它。
+- **前端未做真机界面验证**：只有单测 + 编译级验证，停止按钮的样式与滚动跟随仍需在浏览器里过一遍。
+
+## 五、踩坑记录（框架/工具链）
+
+- **Spring AI 的 `ChatClientMessageAggregator` 不会吞 chunk**：`MessageAggregator.aggregate` 只是
+  `doOnNext` 累积 + `doOnComplete` 回调，原始 chunk 原样透传。这一点很关键 —— 若它做了缓冲，
+  "流式"就会退化成"攒完一次吐出"，而且末尾还会多出一段聚合后的重复全文。
+- **`Flux.handle` 的返回类型推断不出来**：`.<T>handle((r, sink) -> ...)` 必须显式写类型见证，
+  否则推断成 `Object`，编译报「`Flux<Object>` 无法转换为 `Flux<ChatStreamEvent>`」。
+- **`doFinally` 回调里的断言是异步的**：`ON_ERROR` 场景下错误先传给下游、`doFinally` 才执行，
+  `StepVerifier.verifyError()` 一返回就断言会偶发失败（第一次跑就红了）；正确姿势是 `Awaitility.await()`。
+- **`ChatClient.builder(chatModel).build()` 会读一次 `getDefaultOptions()`**：
+  `verifyNoInteractions(chatModel)` 会因此误报；要断言"没有产生付费调用"，应精确验证
+  `never().stream(any())` / `never().call(any())`。
+- **MockMvc 的 SSE 不好断言响应体**：`SseEmitter` 走 Servlet 异步，测试里更划算的做法是
+  "直接调控制器方法验证返回类型 + 已订阅"，把 web 容器行为留给集成测试。
+- **`SseEmitter` 的 `send` 在初始化前是缓冲的**：单元测试里不挂容器也不会抛错，
+  这也意味着**不能**用"send 没报错"来证明链路通了。
+- **PowerShell 里 `Select-Object -Last N` 接在原生命令后会让退出码变成 1**（管道提前收尾），
+  判断 Maven/vitest 成败要么看 `BUILD SUCCESS`，要么重定向到文件后读 `$LASTEXITCODE`。

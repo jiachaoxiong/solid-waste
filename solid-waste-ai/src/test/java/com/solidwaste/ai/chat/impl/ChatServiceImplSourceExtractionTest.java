@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.solidwaste.ai.dto.ChatRequestDTO;
 import com.solidwaste.ai.dto.ChatResponseVO;
 import com.solidwaste.ai.mapper.AiConversationMapper;
+import com.solidwaste.ai.memory.MybatisChatMemoryRepository;
 import com.solidwaste.ai.quota.AiQuotaPort;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -193,7 +194,7 @@ class ChatServiceImplSourceExtractionTest {
         return new ChatServiceImpl(chatClient, chatModel,
                 mock(AiConversationMapper.class), new ObjectMapper(),
                 chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build(),
-                mock(AiQuotaPort.class));
+                mock(AiQuotaPort.class), mock(MybatisChatMemoryRepository.class));
     }
 
     private ChatRequestDTO buildRequest(String question, String sessionId, Long kbId) {

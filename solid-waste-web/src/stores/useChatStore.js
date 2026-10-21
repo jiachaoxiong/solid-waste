@@ -5,6 +5,11 @@
  * {@code views/components/AiChatWidget.vue} 自行维护状态）。保留它是为了将来复用，
  * 但请注意它是<b>第二份实现</b>：改动 AI 客服的对话数据结构（如消息字段名、
  * 引用来源的判空语义）时必须同步 AiChatWidget.vue，否则一旦启用就会出现两套行为。
+ * <p>
+ * <b>⚠️ 它还停留在非流式时代</b>：这里调的是 {@code aiChat}（一次性返回整段回答），
+ * 而 {@code AiChatWidget.vue} 已经改成 {@code streamChat}（边生成边显示、可中途停止）。
+ * 直接启用本 store 会丢掉"停止生成"的能力。要用它，先把 sendMessage 改成流式，
+ * 否则用户会得到一个"看起来能用、但停不下来"的客服窗口。
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'

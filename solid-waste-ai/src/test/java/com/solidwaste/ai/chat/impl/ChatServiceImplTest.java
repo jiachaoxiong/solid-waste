@@ -101,7 +101,9 @@ class ChatServiceImplTest {
         lenient().when(chatModel.getDefaultOptions())
                 .thenReturn(OpenAiChatOptions.builder().model(CONFIGURED_MODEL).build());
         chatService = new ChatServiceImpl(chatClient, chatModel, conversationMapper, objectMapper,
-                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build(), quotaPort);
+                chatMemory, MessageChatMemoryAdvisor.builder(chatMemory).build(), quotaPort,
+                // 记忆仓储只在"用户中止回答"时参与；本类的用例都走非流式路径
+                mock(com.solidwaste.ai.memory.MybatisChatMemoryRepository.class));
     }
 
     @Nested

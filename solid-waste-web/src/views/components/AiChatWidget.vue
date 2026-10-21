@@ -39,7 +39,18 @@
             换行由 CSS 的 white-space: pre-wrap 负责，因此这里不需要 <br/> 也不需要转义函数。
           -->
           <div v-for="(msg, idx) in messages" :key="idx" class="ai-msg" :class="msg.role">
-            <div class="ai-msg-content">{{ msg.content }}</div>
+            <div class="ai-msg-content" :class="{ typing: msg.streaming && !msg.content }">
+              <template v-if="msg.content">{{ msg.content }}</template>
+              <!-- 流已经开始但一个字都还没到：这是"思考中"，不是空回答 -->
+              <template v-else-if="msg.streaming">AI正在思考中<span class="dots">...</span></template>
+              <!-- 用户在第一片文字到达之前就点了停止：必须说明为什么这里是空的 -->
+              <template v-else-if="msg.stopped">（已停止生成）</template>
+            </div>
+            <!--
+              中止标记：半截回答与完整回答在视觉上必须能区分开，
+              否则用户会把"说到一半就停"的内容当成完整结论。
+            -->
+            <div v-if="msg.stopped && msg.content" class="ai-stopped">已停止生成</div>
             <!-- 引用来源 -->
             <div v-if="msg.sources && msg.sources.length > 0" class="ai-sources">
               <div class="source-title">📚 参考来源：</div>
@@ -57,22 +68,37 @@
               <div class="source-item">以下内容基于模型的通用知识，未经平台知识库佐证</div>
             </div>
           </div>
-
-          <!-- 加载状态 -->
-          <div v-if="loading" class="ai-msg assistant">
-            <div class="ai-msg-content typing">AI正在思考中<span class="dots">...</span></div>
-          </div>
         </div>
 
         <div class="ai-input-area">
+          <!--
+            输入框在生成期间**不禁用**：用户想"重新输一遍正确的问题"时，
+            应当可以边等边把正确的文字敲进去，按下「停止」后立刻回车重发。
+            生成期间按回车不会重复发送（sendMessage 里有 loading 守卫）。
+          -->
           <el-input
             v-model="inputText"
             placeholder="请输入你的问题..."
             @keyup.enter="sendMessage"
-            :disabled="loading"
           >
             <template #append>
-              <el-button type="primary" @click="sendMessage" :disabled="loading || !inputText.trim()">
+              <!--
+                生成中把「发送」换成「停止」：这是本次改造的核心入口。
+                点它会 abort 掉 fetch，服务端随即取消到模型的上游请求 —— 真正停止生成。
+              -->
+              <el-button
+                v-if="loading"
+                type="danger"
+                data-test="stop-btn"
+                @click="stopGenerating"
+              >停止</el-button>
+              <el-button
+                v-else
+                type="primary"
+                data-test="send-btn"
+                @click="sendMessage"
+                :disabled="!inputText.trim()"
+              >
                 <el-icon><Promotion /></el-icon>
               </el-button>
             </template>
@@ -84,8 +110,8 @@
 </template>
 
 <script setup>
-import { ref, nextTick } from 'vue'
-import { aiChat, clearChatMemory } from '../../api/ai'
+import { ref, nextTick, onUnmounted } from 'vue'
+import { streamChat, clearChatMemory } from '../../api/ai'
 import { useAuthStore } from '@/stores/useAuthStore'
 
 const authStore = useAuthStore()
@@ -96,6 +122,15 @@ const inputText = ref('')
 const messages = ref([])
 const sessionId = ref(generateUUID())
 const msgContainer = ref(null)
+
+/**
+ * 当前这次流式请求的中止句柄
+ *
+ * 存在的唯一目的是「停止」按钮：`abort()` 会让浏览器关闭连接，
+ * 服务端写帧失败后取消上游订阅，模型因此真的停止生成（而不是只在界面上不显示）。
+ * 同一时刻最多一条流（见 sendMessage 的 loading 守卫），所以只需要一个句柄。
+ */
+const abortController = ref(null)
 
 /** 生成 UUID v4 格式的会话ID */
 function generateUUID() {
@@ -111,6 +146,17 @@ function togglePanel() {
 }
 
 /**
+ * 停止生成
+ * <p>
+ * 只负责发信号 —— 界面上的"生成中"状态由 sendMessage 的 finally 统一收尾。
+ * 不在这里直接把 loading 置 false 的原因：abort 之后 fetch 的 read() 会立刻 reject，
+ * 由那条路径统一处理"已经收到的部分怎么展示"，避免两处各写一套。
+ */
+function stopGenerating() {
+  abortController.value?.abort()
+}
+
+/**
  * 新建会话
  * <p>
  * 登录用户的对话记忆保存在服务端（按 userId 隔离，见 ChatServiceImpl#memoryConversationId），
@@ -118,6 +164,8 @@ function togglePanel() {
  * 清理失败时如实提示：让用户以为已经忘了、实际还记着，比报错更糟。
  */
 async function newSession() {
+  // 先停掉正在生成的回答：否则那条已经被界面丢弃的流会继续在服务端烧 token
+  stopGenerating()
   sessionId.value = generateUUID()
   messages.value = []
   if (authStore.userInfo?.userId) {
@@ -133,43 +181,69 @@ async function newSession() {
   }
 }
 
-/** 发送消息 */
+/** 发送消息（流式接收，可被「停止」中断） */
 async function sendMessage() {
   const text = inputText.value.trim()
+  // loading 期间忽略重复发送：两段回答同时写进不同气泡时，「停止」只能停掉其中一条，
+  // 另一条会继续在服务端烧 token 直到自己结束
   if (!text || loading.value) return
 
   messages.value.push({ role: 'user', content: text })
   inputText.value = ''
+  // 先放一个空气泡占位：第一片文字到达之前它显示"AI正在思考中"，
+  // 到达之后就变成正常的流式输出 —— 用户不必盯着一个与回答无关的转圈
+  messages.value.push({
+    role: 'assistant',
+    content: '',
+    sources: [],
+    answered: false,
+    streaming: true,
+    stopped: false
+  })
+  // 取数组里那份响应式代理：之后的增量必须落在它身上才会触发视图更新
+  const reply = messages.value[messages.value.length - 1]
+
   loading.value = true
+  const controller = new AbortController()
+  abortController.value = controller
 
   try {
-    const res = await aiChat({
-      question: text,
-      sessionId: sessionId.value
-    })
-
-    messages.value.push({
-      role: 'assistant',
-      content: res.data?.answer || '抱歉，我没有理解你的问题，请换个方式再问一次。',
-      sources: res.data?.sources || [],
-      // 只有"真正走完一次 AI 调用"的消息才允许展示"未命中知识库"提示，
-      // 否则本地兜底文案（如网络异常）也会被标成"基于通用知识"，属于误导
-      answered: true
-    })
+    await streamChat(
+      { question: text, sessionId: sessionId.value },
+      {
+        signal: controller.signal,
+        onDelta: delta => {
+          reply.content += delta
+          // 每来一片就贴底：流式输出时用户视线在最后一行，不跟随会"看着文字往上跑"
+          scrollToBottom()
+        },
+        onDone: event => {
+          reply.sources = event.sources || []
+          // 只有"真正走完一次 AI 调用"的消息才允许展示"未命中知识库"提示，
+          // 否则本地兜底文案（如网络异常）也会被标成"基于通用知识"，属于误导
+          reply.answered = true
+        }
+      }
+    )
   } catch (e) {
-    // 优先展示后端给的中文业务提示（如"本月 AI 用量已达上限…"、模型未配置）。
-    // 判据刻意用"含不含中文"而不是错误码/正则白名单：后台对用户可见的提示都是中文，
-    // 而 axios 的技术文案（"Request failed with status code 500"、"Network Error"、
-    // 测试里的 "network down"）都是英文 —— 把英文技术信息糊到用户脸上还不如给一句人话兜底。
-    const raw = e?.response?.data?.message || e?.message
-    const isUserFacing = typeof raw === 'string' && /[\u4e00-\u9fa5]/.test(raw)
-    messages.value.push({
-      role: 'assistant',
-      content: isUserFacing ? raw : '抱歉，AI 服务暂时不可用，请稍后再试。',
-      sources: []
-    })
+    if (e?.name === 'AbortError') {
+      // 用户主动停止：保留已生成的部分，并打上 stopped 标记（模板里显示"已停止生成"）
+      reply.stopped = true
+    } else {
+      // 优先展示后端给的中文业务提示（如"本月 AI 用量已达上限…"、模型未配置）。
+      // 判据刻意用"含不含中文"而不是错误码/正则白名单：后台对用户可见的提示都是中文，
+      // 而技术文案（"Request failed with status code 500"、"Network Error"、
+      // 测试里的 "network down"）都是英文 —— 把英文技术信息糊到用户脸上还不如给一句人话兜底。
+      const raw = e?.message
+      const isUserFacing = typeof raw === 'string' && /[\u4e00-\u9fa5]/.test(raw)
+      const tip = isUserFacing ? raw : '抱歉，AI 服务暂时不可用，请稍后再试。'
+      // 已经收到一部分内容时不要整段替换：用户看到过的文字凭空消失，比在末尾附一句错误更困惑
+      reply.content = reply.content ? `${reply.content}\n\n（${tip}）` : tip
+    }
   } finally {
+    reply.streaming = false
     loading.value = false
+    abortController.value = null
     await nextTick()
     scrollToBottom()
   }
@@ -181,6 +255,11 @@ function scrollToBottom() {
     msgContainer.value.scrollTop = msgContainer.value.scrollHeight
   }
 }
+
+// 组件销毁（路由切换、父级卸载）时不能留下一条还在烧钱的流
+onUnmounted(() => {
+  stopGenerating()
+})
 </script>
 
 <style scoped>
@@ -281,11 +360,16 @@ function scrollToBottom() {
 .typing .dots::after {
   content: '';
   animation: typing 1.5s infinite;
-}
-@keyframes typing {
+}@keyframes typing {
   0% { content: '.'; }
   33% { content: '..'; }
   66% { content: '...'; }
+}
+/* 中止标记 —— 用橙色而不是灰色：灰色容易被忽略，而"这只是一半"必须被看见 */
+.ai-stopped {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #e6a23c;
 }
 .ai-sources {
   margin-top: 6px;
