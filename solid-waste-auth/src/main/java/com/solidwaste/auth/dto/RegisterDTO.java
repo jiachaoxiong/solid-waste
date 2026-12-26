@@ -2,6 +2,7 @@ package com.solidwaste.auth.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
@@ -50,16 +51,38 @@ public class RegisterDTO {
      * 落库时按<b>原样</b>保存（不 trim、不转大小写），
      * 因此"前后空格"与"大小写差异"都会被视为不同的用户名输入，
      * 唯一性判断能否拦住它们取决于数据库的排序规则（是否区分大小写）。
+     * <p>
+     * <b>已补长度上限</b>（此前只有 {@code @NotBlank}）：
+     * 用户名会被直接拼进 Redis 限流 key（{@code login:fail:<username>}），
+     * 不限长意味着攻击者可以用超长用户名放大 Redis 内存占用；
+     * 同时它也是数据库列宽的约束，不应等到插入时才报错。
      */
     @NotBlank(message = "用户名不能为空")
+    @Size(min = 3, max = 32, message = "用户名长度需在 3 到 32 个字符之间")
     private String username;
 
     /**
      * 密码 —— 明文传输，服务端使用 BCrypt 加密后存储
      * <p>
-     * 注意：无长度与复杂度限制；BCrypt 仅使用前 72 字节，超长部分会被静默忽略。
+     * <b>已补齐强度校验</b>（此前只有 {@code @NotBlank}，任何长度、任何复杂度的密码
+     * 都能注册成功，攻击者可直接注册弱口令账号；也允许超长输入，而 BCrypt 只取前
+     * 72 字节，超长部分被静默忽略）。
+     * <p>
+     * 规则：8~64 位，且至少包含「字母」与「数字」两类字符。
+     * 刻意<b>不</b>要求大小写混合与特殊字符 —— 注册接口对匿名用户开放，
+     * 规则过严会显著降低真实用户的注册转化率，而收益主要来自「挡住脚本批量弱口令」。
+     * <p>
+     * 上限 64 位的原因：BCrypt 只使用前 72 字节，再长也不会提升强度，
+     * 但会白占哈希计算时间（BCrypt 是 CPU 敏感操作，登录接口压测时需留意）。
+     * <p>
+     * <b>注意</b>：登录接口（{@code LoginDTO}）<b>刻意不加</b>长度与复杂度校验 ——
+     * 登录只做凭据比对，对历史弱口令账号加严会直接把它们锁在门外，
+     * 那是「改密流程」要解决的问题，不是登录接口该拦的。
      */
     @NotBlank(message = "密码不能为空")
+    @Size(min = 8, max = 64, message = "密码长度需在 8 到 64 位之间")
+    @Pattern(regexp = "^(?=.*[A-Za-z])(?=.*\\d).+$",
+            message = "密码需同时包含字母和数字")
     private String password;
 
     /**

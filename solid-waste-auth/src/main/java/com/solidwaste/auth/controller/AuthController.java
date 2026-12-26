@@ -4,10 +4,16 @@ import com.solidwaste.auth.dto.LoginDTO;
 import com.solidwaste.auth.dto.LoginResultVO;
 import com.solidwaste.auth.dto.RegisterDTO;
 import com.solidwaste.auth.service.AuthService;
+import com.solidwaste.common.RateLimitExceededException;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.ClientIpResolver;
+import com.solidwaste.common.util.RedisRateLimiter;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import java.time.Duration;
 
 /**
  * 认证控制器 —— 提供用户登录、注册和获取当前用户信息的 REST API
@@ -34,6 +40,9 @@ import org.springframework.web.bind.annotation.*;
  *   <li><b>密码不落明文</b>：注册时由服务层使用 BCrypt 单向哈希后存储，本层只做参数透传与响应包装。</li>
  *   <li><b>不接收调用方身份</b>：任何接口都不把 userId 作为请求参数，需要身份时只能从 JWT 解析，
  *       避免"改个参数即可冒充他人"的越权（IDOR）问题。</li>
+ *   <li><b>IP 维度限流在本层，不在服务层</b>：只有控制器能拿到客户端 IP。
+ *       服务层的 {@code LoginRateLimiter} 按<b>用户名</b>限流，管不住「对大量账号各试一两次」的
+ *       分布式撞库；本层补上按 IP 的限流，与之形成互补（详见 {@link #login}）。</li>
  * </ul>
  * <p>
  * <b>注意</b>：本层只做「参数校验 → 调用服务 → 包装统一响应」三件事，<b>不写业务判断</b>。
@@ -43,6 +52,9 @@ import org.springframework.web.bind.annotation.*;
  * <b>注意</b>：服务层抛出的业务异常由 {@link com.solidwaste.common.GlobalExceptionHandler} 统一转换，
  * HTTP 状态固定为 200，真实错误码在响应体 {@code code} 字段（如 401/400）中；
  * 前端拦截器必须同时判断 HTTP 状态与业务码，只判断前者会把"未授权"当成"成功"。
+ * <p>
+ * <b>唯一例外</b>：本层的 IP 限流抛 {@link RateLimitExceededException}，由全局处理器映射为
+ * <b>HTTP 429</b>（而非 200 + 业务码）—— 429 是可重试语义，网关与前端可据此退避。
  *
  * @author solid-waste
  */
@@ -60,6 +72,50 @@ public class AuthController {
     private final AuthService authService;
 
     /**
+     * 基于 Redis 的固定窗口限流器 —— 提供按 IP 的限流能力
+     * <p>
+     * 计数在 Redis 中，多实例共享；Redis 故障时 fail-open 放行并记 error 日志，
+     * 因此不能假设「限流一定生效」。
+     */
+    private final RedisRateLimiter rateLimiter;
+
+    /**
+     * 客户端 IP 解析器 —— 限流维度的唯一可信来源
+     * <p>
+     * 默认不信任任何客户端可控的代理头，避免攻击者伪造 {@code X-Forwarded-For}
+     * 换取新限流 key。
+     */
+    private final ClientIpResolver clientIpResolver;
+
+    /**
+     * 单 IP 登录尝试上限（每分钟）
+     * <p>
+     * 取 20 是「够一个办公室/校园网出口下的多个真实用户正常登录，又能挡住撞库脚本」的折中：
+     * 服务层按用户名的限流是 5 分钟 5 次，那个维度管不住「对 1000 个账号各试 1 次」的分布式撞库，
+     * 而撞库的成本极低（每个 IP 每分钟 20 次，一天就是近 3 万次尝试）。
+     * <p>
+     * 注意阈值是<b>写死在代码里</b>的，调整需要重新编译 —— 与 {@code AiController} 的匿名限流一致。
+     */
+    private static final int LOGIN_IP_LIMIT = 20;
+
+    /**
+     * 单 IP 注册上限（每分钟）
+     * <p>
+     * 取 5：正常用户不会在一分钟内连续注册多个账号，而这个阈值能挡住批量注册脚本
+     * （每个账号都要写库 + 一次 BCrypt 哈希，是真实的 CPU 与存储开销）。
+     */
+    private static final int REGISTER_IP_LIMIT = 5;
+
+    /** 限流窗口 —— 固定窗口，存在临界突刺（窗口首尾各打满可放过约两倍配额），用于防刷足够 */
+    private static final Duration RATE_LIMIT_WINDOW = Duration.ofMinutes(1);
+
+    /** 登录限流 key 前缀 —— 与服务层按用户名的 {@code login:fail:} 键空间隔离，互不干扰 */
+    private static final String LOGIN_IP_KEY_PREFIX = "rate:auth:login:";
+
+    /** 注册限流 key 前缀 */
+    private static final String REGISTER_IP_KEY_PREFIX = "rate:auth:register:";
+
+    /**
      * 用户登录接口
      * <p>
      * 验证用户名和密码，成功则返回 JWT Token 和用户基本信息。
@@ -69,22 +125,55 @@ public class AuthController {
      * <ul>
      *   <li>无论"用户名不存在"还是"密码错误"，返回的提示文案<b>完全一致</b>（"用户名或密码错误"），
      *       这是有意为之：否则攻击者可依据报错差异枚举出系统中已存在的用户名。</li>
-     *   <li>限流按<b>用户名</b>维度计数，与来源 IP 无关 —— 因此攻击者变换用户名即可绕过，
-     *       同一用户名在 5 分钟内失败满 5 次会被锁定 15 分钟。</li>
+     *   <li>限流是<b>两个维度</b>，缺一不可：
+     *       ① <b>按 IP</b>（本层，每分钟 {@value #LOGIN_IP_LIMIT} 次）—— 挡住分布式撞库，
+     *       即「对大量账号各试一两次」，这种攻击完全绕得过按用户名的限流；
+     *       ② <b>按用户名</b>（服务层，5 分钟内失败 5 次锁 15 分钟）—— 挡住针对单账号的暴力破解。
+     *       只做其中一个都会留下明显缺口。</li>
+     *   <li>按 IP 的限流<b>不区分成败</b>（成功也计数）：它防的是「尝试频率」，
+     *       而成功登录本身也该被计入。</li>
      *   <li>账号被禁用（{@code status = 0}）时即使密码正确也一律拒绝登录，且<b>不计入</b>失败次数。</li>
-     *   <li>登录成功会立即清除该用户名的失败计数与锁定标记。</li>
+     *   <li>登录成功会立即清除该用户名的失败计数与锁定标记（服务层负责）。</li>
      * </ul>
      *
-     * @param loginDTO 登录请求参数（包含用户名和密码，通过 @Valid 校验非空）
+     * @param loginDTO    登录请求参数（包含用户名和密码，通过 @Valid 校验非空）
+     * @param httpRequest 原始 HTTP 请求，仅用于取客户端 IP 做限流
      * @return 包含 JWT Token、用户ID、用户名、角色、企业ID 的响应
      * @throws com.solidwaste.common.BusinessException 登录频率过高（仍在锁定期）、用户名或密码错误、账号已被禁用
+     * @throws RateLimitExceededException 该 IP 在 1 分钟内超过 {@value #LOGIN_IP_LIMIT} 次登录尝试（HTTP 429）
      */
     @PostMapping("/login")
-    public Result<LoginResultVO> login(@Valid @RequestBody LoginDTO loginDTO) {
+    public Result<LoginResultVO> login(@Valid @RequestBody LoginDTO loginDTO,
+                                       HttpServletRequest httpRequest) {
+        // 按 IP 的限流必须放在最前面：被限流的请求连 BCrypt 都不该跑（它是 CPU 敏感操作）
+        enforceIpRateLimit(httpRequest, LOGIN_IP_KEY_PREFIX, LOGIN_IP_LIMIT, "登录尝试过于频繁，请稍后再试");
+
         // 限流检查、密码比对、禁用检查等业务规则全部下沉到服务层，控制层保持"薄"
         LoginResultVO result = authService.login(loginDTO);
         // 统一响应体：code=200，message 供前端直接弹出提示
         return Result.ok("登录成功", result);
+    }
+
+    /**
+     * 按客户端 IP 执行固定窗口限流
+     * <p>
+     * <b>为什么放在控制器而不是服务层</b>：只有控制器能拿到 {@code HttpServletRequest}，
+     * 而 IP 属于「接口防护」维度而非业务规则 —— 与 {@code AiController} 的匿名限流同一取舍。
+     * <p>
+     * <b>可用性取舍</b>：{@link RedisRateLimiter} 在 Redis 故障时 fail-open 放行，
+     * 因此本方法<b>不能</b>被当作「一定生效的防线」，它只是把攻击成本抬高。
+     *
+     * @param request HTTP 请求，用于解析客户端 IP
+     * @param prefix  限流 key 前缀（区分登录与注册两个独立计数器）
+     * @param limit   窗口内允许的最大次数
+     * @param message 超限时的提示文案 —— 刻意<b>不含</b>阈值与剩余时间，避免被用来探测限流策略
+     * @throws RateLimitExceededException 已超限时抛出，由全局处理器映射为 HTTP 429
+     */
+    private void enforceIpRateLimit(HttpServletRequest request, String prefix, int limit, String message) {
+        String clientIp = clientIpResolver.resolve(request);
+        if (rateLimiter.tryAcquire(prefix + clientIp, limit, RATE_LIMIT_WINDOW) < 0) {
+            throw new RateLimitExceededException(message);
+        }
     }
 
     /**
@@ -106,11 +195,17 @@ public class AuthController {
      * </ul>
      *
      * @param registerDTO 注册请求参数（通过 @Valid 校验各字段合法性）
+     * @param httpRequest 原始 HTTP 请求，仅用于取客户端 IP 做限流
      * @return 包含 JWT Token 和用户基本信息的响应
-     * @throws com.solidwaste.common.BusinessException 角色不在自助注册白名单内（code=400）、用户名已存在
+     * @throws com.solidwaste.common.BusinessException 角色不在自助注册白名单内（code=400）、用户名已存在、密码强度不足
+     * @throws RateLimitExceededException 该 IP 在 1 分钟内超过 {@value #REGISTER_IP_LIMIT} 次注册（HTTP 429）
      */
     @PostMapping("/register")
-    public Result<LoginResultVO> register(@Valid @RequestBody RegisterDTO registerDTO) {
+    public Result<LoginResultVO> register(@Valid @RequestBody RegisterDTO registerDTO,
+                                          HttpServletRequest httpRequest) {
+        // 注册限流放最前：被限流的请求不该消耗 BCrypt 与数据库写入
+        enforceIpRateLimit(httpRequest, REGISTER_IP_KEY_PREFIX, REGISTER_IP_LIMIT, "注册过于频繁，请稍后再试");
+
         // 密码加密、用户名唯一性校验、角色白名单均在服务层完成；此处只做透传
         LoginResultVO result = authService.register(registerDTO);
         return Result.ok("注册成功", result);

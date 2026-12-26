@@ -7,7 +7,7 @@
         <el-input v-model="form.username" placeholder="用户名" :prefix-icon="User" />
       </el-form-item>
       <el-form-item prop="password">
-        <el-input v-model="form.password" type="password" placeholder="密码（至少6位）" :prefix-icon="Lock" show-password />
+        <el-input v-model="form.password" type="password" placeholder="密码（8-64位，需含字母和数字）" :prefix-icon="Lock" show-password />
       </el-form-item>
       <el-form-item prop="phone">
         <el-input v-model="form.phone" placeholder="手机号" :prefix-icon="Phone" />
@@ -73,18 +73,22 @@ const loading = ref(false)
 /** 注册表单数据 —— 包含角色卡片选择和表单字段 */
 const form = reactive({
   username: '',       // 用户名
-  password: '',       // 密码（至少6位）
+  password: '',       // 密码（8-64位，需同时含字母和数字）
   phone: '',          // 手机号
   role: 'PRODUCER',   // 角色：PRODUCER 产生企业 | DISPOSER 处置企业
   enterpriseName: ''  // 企业名称
 })
 
-/** 表单校验规则 */
+/** 表单校验规则 —— 必须与后端 RegisterDTO 的约束保持一致，否则用户会在提交后才被拒 */
 const rules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  username: [
+    { required: true, message: '请输入用户名', trigger: 'blur' },
+    { min: 3, max: 32, message: '用户名长度需在 3 到 32 个字符之间', trigger: 'blur' }
+  ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 6, message: '密码至少6位', trigger: 'blur' }
+    { min: 8, max: 64, message: '密码长度需在 8 到 64 位之间', trigger: 'blur' },
+    { pattern: /^(?=.*[A-Za-z])(?=.*\d).+$/, message: '密码需同时包含字母和数字', trigger: 'blur' }
   ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }],

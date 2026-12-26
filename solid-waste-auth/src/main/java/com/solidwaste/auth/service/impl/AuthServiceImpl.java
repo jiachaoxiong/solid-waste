@@ -121,6 +121,30 @@ public class AuthServiceImpl implements AuthService {
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     /**
+     * 归一化限流 key —— 消除「同一个账号记在多个计数键上」的放大漏洞
+     * <p>
+     * <b>为什么必须归一化</b>：{@code LoginRateLimiter} 按传入字符串<b>原样</b>拼 Redis key，
+     * 不 trim、不转大小写；而用户表查询走 MySQL 默认排序规则（<b>不区分大小写</b>）。
+     * 于是 {@code Admin}、{@code admin}、{@code " admin "} 命中<b>同一个账号</b>
+     * 却记在<b>三个</b>计数键上 —— 攻击者只要变换大小写或加空格，
+     * 就能把「5 分钟内 5 次」放大成数倍可尝试次数。
+     * <p>
+     * 归一化后与数据库的匹配语义一致：MySQL 默认排序规则会忽略首尾空格
+     * （PAD SPACE 语义）且不区分大小写，因此这里 trim + 转小写不会造成
+     * 「归一化后误伤不同账号」的问题。
+     * <p>
+     * <b>注意</b>：归一化只用于<b>限流维度</b>，查库仍用原始用户名
+     * （{@code loginDTO.getUsername()}）—— 避免改变现有的登录匹配行为。
+     *
+     * @param username 原始用户名，可为 null
+     * @return 归一化后的限流 key；输入为 null 时返回空串（限流器会拼成固定 key，
+     *         即所有 null 调用方共用一个计数键，不会 NPE）
+     */
+    private String normalizeRateLimitKey(String username) {
+        return username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * 用户登录 —— 验证用户名和密码，签发 JWT Token
      * <p>
      * 执行步骤：
@@ -155,11 +179,14 @@ public class AuthServiceImpl implements AuthService {
      */
     @Override
     public LoginResultVO login(LoginDTO loginDTO) {
-        // 取原始用户名：既用于查库，也用于限流计数，两处必须使用同一个字符串
+        // 取原始用户名：用于查库（保持现有匹配语义不变）
         String username = loginDTO.getUsername();
+        // 限流维度必须归一化：MySQL 不区分大小写，限流 key 若不归一化，
+        // 攻击者变换大小写/加空格即可把可尝试次数放大数倍
+        String rateLimitKey = normalizeRateLimitKey(username);
 
         // 步骤1：频率限制检查，防止暴力破解
-        long lockSeconds = rateLimiter.isLocked(username);
+        long lockSeconds = rateLimiter.isLocked(rateLimitKey);
         if (lockSeconds > 0) {
             // 把剩余秒数向上取整成"分钟"，避免出现"请在 0 分钟后重试"这种误导性提示
             throw new BusinessException("登录尝试过于频繁，请在 " + (lockSeconds / 60 + 1) + " 分钟后重试");
@@ -172,7 +199,7 @@ public class AuthServiceImpl implements AuthService {
         if (user == null) {
             // 用户不存在，记录失败次数（不暴露具体是用户名还是密码错误，提高安全性）
             // 注意：不存在的用户名同样计数，可用于减缓"撞库"式的用户名探测
-            rateLimiter.recordFailure(username);
+            rateLimiter.recordFailure(rateLimitKey);
             throw new BusinessException("用户名或密码错误");
         }
 
@@ -180,7 +207,7 @@ public class AuthServiceImpl implements AuthService {
         // matches(明文, 密文)：内部会从密文中取出盐重新哈希，因此不能反向解密，也不能用 equals 比较
         if (!passwordEncoder.matches(loginDTO.getPassword(), user.getPassword())) {
             // 密码错误，同样记录失败次数
-            rateLimiter.recordFailure(username);
+            rateLimiter.recordFailure(rateLimitKey);
             throw new BusinessException("用户名或密码错误");
         }
 
@@ -193,7 +220,7 @@ public class AuthServiceImpl implements AuthService {
 
         // 步骤5：登录成功，清除失败计数
         // 必须清除，否则之前的失败次数会一直累计到锁定，造成"正常用户莫名被锁"
-        rateLimiter.clearAttempts(username);
+        rateLimiter.clearAttempts(rateLimitKey);
 
         // 步骤6：生成 JWT Token（包含用户ID、用户名、角色）
         // 注意 Token 中不含 enterpriseId，所以它必须从用户记录中现取

@@ -7,6 +7,8 @@ import com.solidwaste.auth.dto.RegisterDTO;
 import com.solidwaste.auth.service.AuthService;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.GlobalExceptionHandler;
+import com.solidwaste.common.util.ClientIpResolver;
+import com.solidwaste.common.util.RedisRateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -19,7 +21,14 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.time.Duration;
+
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -48,6 +57,21 @@ class AuthControllerTest {
     @Mock
     private AuthService authService;
 
+    /**
+     * 限流器 Mock —— 默认放行，限流用例单独覆盖
+     * <p>
+     * 返回值语义：{@code >= 0} 为放行（剩余次数），{@code -1} 为超限。
+     */
+    @Mock
+    private RedisRateLimiter rateLimiter;
+
+    /**
+     * 客户端 IP 解析器 Mock —— 防伪造语义由 {@code ClientIpResolverTest} 覆盖，
+     * 这里固定返回一个 IP 让限流 key 可预期。
+     */
+    @Mock
+    private ClientIpResolver clientIpResolver;
+
     /** 被测试的控制器 */
     @InjectMocks
     private AuthController authController;
@@ -63,6 +87,10 @@ class AuthControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(authController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
+        // 默认放行；限流相关用例会单独覆盖该 stub
+        lenient().when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class)))
+                .thenReturn(19L);
+        lenient().when(clientIpResolver.resolve(any())).thenReturn("203.0.113.1");
     }
 
     @Nested
@@ -108,6 +136,46 @@ class AuthControllerTest {
                     .andExpect(jsonPath("$.code").value(500))
                     .andExpect(jsonPath("$.message").value("用户名或密码错误"));
         }
+
+        @Test
+        @DisplayName("单 IP 登录超过 20 次/分钟应返回 429，且不得调用服务层（不浪费 BCrypt）")
+        void loginOverIpLimit_ShouldReturn429AndSkipService() throws Exception {
+            LoginDTO loginDTO = new LoginDTO();
+            loginDTO.setUsername("testuser");
+            loginDTO.setPassword("password123");
+
+            when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class))).thenReturn(-1L);
+
+            mockMvc.perform(post("/api/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(loginDTO)))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(jsonPath("$.code").value(429));
+
+            // 关键断言：被限流的请求连服务层都不能进 —— BCrypt 是 CPU 敏感操作
+            verify(authService, never()).login(any(LoginDTO.class));
+        }
+
+        @Test
+        @DisplayName("登录限流必须按客户端 IP 维度计数，且与注册计数器隔离")
+        void loginRateLimitMustUseIpKeyAndOwnPrefix() throws Exception {
+            LoginDTO loginDTO = new LoginDTO();
+            loginDTO.setUsername("testuser");
+            loginDTO.setPassword("password123");
+            when(authService.login(any(LoginDTO.class)))
+                    .thenReturn(new LoginResultVO(TEST_TOKEN, 1L, "testuser", "PRODUCER", 100L));
+
+            mockMvc.perform(post("/api/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(loginDTO)))
+                    .andExpect(status().isOk());
+
+            // 维度是 IP 而非用户名 —— 否则分布式撞库（每账号试一两次）完全不受约束
+            verify(rateLimiter).tryAcquire(
+                    org.mockito.ArgumentMatchers.eq("rate:auth:login:203.0.113.1"),
+                    org.mockito.ArgumentMatchers.eq(20),
+                    any(Duration.class));
+        }
     }
 
     @Nested
@@ -134,6 +202,82 @@ class AuthControllerTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.token").value(TEST_TOKEN));
+        }
+
+        @Test
+        @DisplayName("单 IP 注册超过 5 次/分钟应返回 429，且不得写库")
+        void registerOverIpLimit_ShouldReturn429AndSkipService() throws Exception {
+            RegisterDTO registerDTO = new RegisterDTO();
+            registerDTO.setUsername("newuser");
+            registerDTO.setPassword("password123");
+            registerDTO.setPhone("13800138000");
+            registerDTO.setRole("PRODUCER");
+            registerDTO.setEnterpriseName("测试企业");
+
+            when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class))).thenReturn(-1L);
+
+            mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(registerDTO)))
+                    .andExpect(status().isTooManyRequests())
+                    .andExpect(jsonPath("$.code").value(429));
+
+            verify(authService, never()).register(any(RegisterDTO.class));
+        }
+
+        @Test
+        @DisplayName("弱口令（纯数字）应被拒绝，返回 400")
+        void registerWeakPassword_ShouldReturn400() throws Exception {
+            RegisterDTO registerDTO = new RegisterDTO();
+            registerDTO.setUsername("newuser");
+            registerDTO.setPassword("12345678");   // 长度够，但没有字母
+            registerDTO.setPhone("13800138000");
+            registerDTO.setRole("PRODUCER");
+            registerDTO.setEnterpriseName("测试企业");
+
+            mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(registerDTO)))
+                    .andExpect(status().isBadRequest());
+
+            // 弱口令不该走到服务层
+            verify(authService, never()).register(any(RegisterDTO.class));
+        }
+
+        @Test
+        @DisplayName("过短密码应被拒绝，返回 400")
+        void registerTooShortPassword_ShouldReturn400() throws Exception {
+            RegisterDTO registerDTO = new RegisterDTO();
+            registerDTO.setUsername("newuser");
+            registerDTO.setPassword("ab1");        // 少于 8 位
+            registerDTO.setPhone("13800138000");
+            registerDTO.setRole("PRODUCER");
+            registerDTO.setEnterpriseName("测试企业");
+
+            mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(registerDTO)))
+                    .andExpect(status().isBadRequest());
+
+            verify(authService, never()).register(any(RegisterDTO.class));
+        }
+
+        @Test
+        @DisplayName("超长用户名应被拒绝（它会被拼进 Redis 限流 key）")
+        void registerOverlongUsername_ShouldReturn400() throws Exception {
+            RegisterDTO registerDTO = new RegisterDTO();
+            registerDTO.setUsername("u".repeat(64));   // 超过 32 字符上限
+            registerDTO.setPassword("password123");
+            registerDTO.setPhone("13800138000");
+            registerDTO.setRole("PRODUCER");
+            registerDTO.setEnterpriseName("测试企业");
+
+            mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(registerDTO)))
+                    .andExpect(status().isBadRequest());
+
+            verify(authService, never()).register(any(RegisterDTO.class));
         }
     }
 

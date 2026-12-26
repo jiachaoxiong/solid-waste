@@ -23,6 +23,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -189,6 +190,66 @@ class AuthServiceImplTest {
 
             // 不应查询数据库
             verify(userMapper, never()).selectOne(any());
+        }
+
+        /**
+         * 限流 key 归一化 —— 堵住「变换大小写/空格即可放大可尝试次数」的漏洞。
+         * <p>
+         * 背景：MySQL 默认排序规则不区分大小写且忽略首尾空格，于是 {@code Admin}、
+         * {@code admin}、{@code " admin "} 命中<b>同一个账号</b>；而限流器按传入字符串
+         * 原样拼 Redis key，不归一化时三者会记在<b>三个</b>计数键上，
+         * 攻击者只要变换写法就能把「5 分钟 5 次」放大成数倍。
+         * <p>
+         * 反事实：把 {@code normalizeRateLimitKey} 改回直接用原始用户名 → 本组用例失败。
+         */
+        @Test
+        @DisplayName("限流 key 必须归一化：大写/带空格的用户名应与原用户名共用同一个计数键")
+        void rateLimitKeyMustBeNormalized() {
+            // given：库里的账号是 "admin"，攻击者用各种写法尝试
+            User user = createTestUser();
+            user.setUsername("admin");
+            user.setPassword(passwordEncoder.encode("password123"));
+
+            when(rateLimiter.isLocked("admin")).thenReturn(0L);
+            when(userMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(user);
+
+            // when：依次用三种写法各失败一次
+            for (String variant : new String[]{"admin", "Admin", "  ADMIN  "}) {
+                assertThatThrownBy(() -> authService.login(createLoginDTO(variant, "wrong")))
+                        .isInstanceOf(BusinessException.class);
+            }
+
+            // then：三次失败必须落在同一个计数键上（否则阈值被稀释）
+            verify(rateLimiter, times(3)).recordFailure("admin");
+            verify(rateLimiter, never()).recordFailure("Admin");
+            verify(rateLimiter, never()).recordFailure("  ADMIN  ");
+        }
+
+        @Test
+        @DisplayName("限流 key 归一化不得改变查库行为：仍用原始用户名查询")
+        void normalizationMustNotAffectDatabaseQuery() {
+            User user = createTestUser();
+            when(rateLimiter.isLocked(anyString())).thenReturn(0L);
+            when(userMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(user);
+
+            authService.login(createLoginDTO("TestUser", "password123"));
+
+            // 查库用的是原始值，限流用的是归一化值 —— 两者职责分离
+            verify(rateLimiter).isLocked("testuser");
+            verify(rateLimiter).clearAttempts("testuser");
+        }
+
+        @Test
+        @DisplayName("用户名为 null 时限流 key 回退为空串，不得抛 NPE")
+        void nullUsernameMustNotBreakRateLimiter() {
+            when(rateLimiter.isLocked("")).thenReturn(0L);
+            when(userMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+            assertThatThrownBy(() -> authService.login(createLoginDTO(null, "x")))
+                    .isInstanceOf(BusinessException.class);
+
+            verify(rateLimiter).isLocked("");
+            verify(rateLimiter).recordFailure("");
         }
     }
 
