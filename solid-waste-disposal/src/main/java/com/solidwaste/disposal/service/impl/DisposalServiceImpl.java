@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.common.enums.OrderStatusEnum;
 import com.solidwaste.common.enums.WasteStatusEnum;
 import com.solidwaste.common.util.OrderNoGenerator;
@@ -212,6 +213,10 @@ public class DisposalServiceImpl implements DisposalService {
         if (disposer == null) {
             throw new BusinessException("请先完善企业信息");
         }
+        // ★ 审核状态校验：未通过入驻审核的处置企业不得接单（此前完全不看 auditStatus）
+        if (!AuditStatusEnum.isApproved(disposer.getAuditStatus())) {
+            throw new BusinessException(403, "企业尚未通过入驻审核，暂不能接单");
+        }
 
         // ★ 原子占用固废：条件更新（仅当仍为「待处置」时才置为「处置中」）
         //   由数据库对同一行的排他锁保证并发安全：
@@ -379,22 +384,68 @@ public class DisposalServiceImpl implements DisposalService {
     }
 
     /**
+     * 校验订单状态迁移是否合法，非法时抛 409
+     * <p>
+     * <b>为什么需要它</b>：修复前 {@link #updateProgress} 与 {@link #completeOrder}
+     * 都<b>只校验归属、不校验状态机</b>，处置企业可以跳过「运输中/处置中」直接把订单
+     * 标记为已完成，也可以把已完成订单回退到任意状态；产废企业甚至能把<b>已取消</b>
+     * 的订单置为已完成。脏状态会直接污染统计与结算口径。
+     * <p>
+     * 迁移规则集中在 {@link OrderStatusEnum#canTransitionTo}，本方法只负责
+     * 把「非法」翻译成明确的错误提示 —— 提示里带上当前状态与允许的目标状态，
+     * 前端据此可直接高亮正确操作，而不是只显示一句「操作失败」。
+     * <p>
+     * <b>注意</b>：状态码非法（不在 1~6 范围内）与迁移非法是两类错误，
+     * 前者属于「参数错误」（400），后者属于「与当前资源状态冲突」（409）。
+     *
+     * @param order      订单实体，不可为 null
+     * @param targetCode 目标状态码
+     * @throws BusinessException 状态码非法（400）或迁移非法（409）
+     */
+    private void assertTransitionAllowed(DisposalOrder order, Integer targetCode) {
+        OrderStatusEnum current = OrderStatusEnum.fromCode(order.getStatus()).orElse(null);
+        OrderStatusEnum target = OrderStatusEnum.fromCode(targetCode).orElse(null);
+
+        if (target == null) {
+            // 目标状态码本身就不存在：属于客户端参数错误
+            throw new BusinessException(400, "订单状态不合法");
+        }
+        if (current == null) {
+            // 库里存了历史脏状态（不在枚举内）：不能放行，否则会继续写出更脏的数据
+            throw new BusinessException(409, "订单当前状态异常，请联系管理员");
+        }
+        if (!current.canTransitionTo(target)) {
+            throw new BusinessException(409, String.format(
+                    "订单当前为「%s」，不能变更为「%s」",
+                    current.getDesc(), target.getDesc()));
+        }
+    }
+
+    /**
      * 更新处置进度
      * <p>
-     * 处置企业更新订单状态，流程：待确认→已确认→运输中→处置中→已完成。
-     * 验证操作权限（订单必须属于当前处置企业）。
+     * 处置企业更新订单状态，流程：已确认→运输中→处置中→已完成。
+     * 验证操作权限（订单必须属于当前处置企业）<b>与状态迁移合法性</b>。
      * 当状态更新为「已完成」时自动将关联固废状态更新为「已处置」。
      * <p>
-     * 注意：本方法<b>只校验归属，不校验状态机</b> —— 传任意状态码（跳过中间状态、甚至回退）都会被直接落库；
-     * 约定由前端按 2→3→4→5 的顺序提交，服务端不做兜底。
+     * <b>状态机校验（本次新增）</b>：此前本方法<b>只校验归属</b>，传任意状态码
+     * （跳过中间状态、状态回退、甚至不存在的状态码）都会被直接落库，
+     * 约定由前端按 2→3→4→5 的顺序提交、服务端不做兜底 —— 等于没有约束。
+     * 现由 {@link #assertTransitionAllowed} 统一把关：只允许
+     * CONFIRMED→SHIPPING→DISPOSING→COMPLETED 逐级前进，
+     * 跳级与回退一律返回 409。
      * <p>
-     * 注意：状态为「已完成(5)」时还会写 completeTime 并联动固废表，属于本方法的副作用，
+     * <b>注意</b>：状态为「已完成(5)」时还会写 completeTime 并联动固废表，属于本方法的副作用，
      * 两处更新在同一个事务内，任一失败一起回滚。
+     * <p>
+     * <b>注意</b>：本方法<b>不能</b>用于取消订单 —— CANCELLED 只能由 {@link #cancelOrder}
+     * 在 PENDING 阶段发起（迁移表里 PENDING→CANCELLED 是允许的，但取消有独立的归属规则：
+     * 只允许处置方发起）。若处置方在此传 6，会被状态机按当前状态判定。
      *
      * @param orderId 订单ID
      * @param status  新状态码
      * @param userId  操作人用户ID
-     * @throws BusinessException 如果订单不存在或无权限操作
+     * @throws BusinessException 订单不存在、无权限操作、状态码非法（400）或迁移非法（409）
      */
     @Override
     @Transactional
@@ -409,8 +460,9 @@ public class DisposalServiceImpl implements DisposalService {
         if (disposer == null || !disposer.getId().equals(order.getDisposerId())) {
             throw new BusinessException("无权操作此订单");
         }
-        // 直接覆盖状态：这里没有「当前状态 → 目标状态」的合法性校验，
-        // 传 6（已取消）或不存在的状态码同样会被写入，需由调用方保证顺序
+        // ★ 状态机校验：跳级、回退、非法状态码一律拒绝
+        assertTransitionAllowed(order, status);
+
         order.setStatus(status);
         if (status == OrderStatusEnum.COMPLETED.getCode()) {
             order.setCompleteTime(LocalDateTime.now());
@@ -456,6 +508,16 @@ public class DisposalServiceImpl implements DisposalService {
     }
 
     /**
+     * 评分允许的最小值
+     */
+    private static final int RATING_MIN = 1;
+
+    /**
+     * 评分允许的最大值
+     */
+    private static final int RATING_MAX = 5;
+
+    /**
      * 产生企业确认处置完成并评价
      * <p>
      * 将订单状态设为「已完成」，记录完成时间、评分和评价。
@@ -463,16 +525,21 @@ public class DisposalServiceImpl implements DisposalService {
      * <p>
      * 注意：{@code producerId} 是<b>产生企业ID</b>（不是用户ID），由 Controller 从 JWT 解析后传入。
      * <p>
-     * 注意：本方法只校验归属，<b>不校验订单当前状态</b> —— 处于任意状态（含已取消）的订单
-     * 都能被直接置为「已完成」，需要状态约束时得自行补充。
+     * <b>状态机校验（本次新增）</b>：此前本方法<b>只校验归属、不校验当前状态</b> ——
+     * 处于任意状态（<b>含已取消</b>）的订单都能被直接置为「已完成」，
+     * 等于产废方可以把一笔已取消的交易「复活」成完成，处置量与评价数据随之被凭空造出来。
+     * 现由 {@link #assertTransitionAllowed} 统一把关：只有「处置中」可以迁移到「已完成」，
+     * 即处置方必须先把进度推进到「处置中」，产废方才能确认完成。
      * <p>
-     * 注意：{@code rating} 会被原样落库，没有做 1-5 的范围校验。
+     * <b>评分范围校验（本次新增）</b>：此前 {@code rating} 原样落库，
+     * 传 0、负数、99 都会被写入，而统计接口会对它求平均（{@code avgRating}）——
+     * 一个越界值就能把整家企业的评分拉成离谱的数字。现限定为 1~5。
      *
      * @param orderId    订单ID
      * @param producerId 产生企业ID（权限校验）
-     * @param rating     评分（可选），1-5星
+     * @param rating     评分（可选），1-5 星；传 null 表示不评分
      * @param remark     评价备注（可选）
-     * @throws BusinessException 如果无权限操作
+     * @throws BusinessException 无权限（403）、状态不允许完成（409）、评分越界（400）
      */
     @Override
     @Transactional
@@ -481,6 +548,14 @@ public class DisposalServiceImpl implements DisposalService {
         if (order == null || !order.getProducerId().equals(producerId)) {
             throw new BusinessException("无权操作此订单");
         }
+        // ★ 评分范围校验放在写库之前：越界值一旦落库就会污染 avgRating 统计
+        if (rating != null && (rating < RATING_MIN || rating > RATING_MAX)) {
+            throw new BusinessException(400,
+                    String.format("评分需在 %d 到 %d 之间", RATING_MIN, RATING_MAX));
+        }
+        // ★ 状态机校验：只有「处置中」可以迁移到「已完成」
+        assertTransitionAllowed(order, OrderStatusEnum.COMPLETED.getCode());
+
         order.setStatus(OrderStatusEnum.COMPLETED.getCode());
         order.setCompleteTime(LocalDateTime.now());
         order.setRating(rating);
@@ -523,10 +598,8 @@ public class DisposalServiceImpl implements DisposalService {
         if (disposer == null || !disposer.getId().equals(order.getDisposerId())) {
             throw new BusinessException(403, "无权操作此订单");
         }
-        // 只有待确认状态的订单可以取消
-        if (order.getStatus() != OrderStatusEnum.PENDING.getCode()) {
-            throw new BusinessException("订单当前状态不可取消");
-        }
+        // 只有待确认状态的订单可以取消 —— 规则与迁移表保持同一来源，避免两处判断漂移
+        assertTransitionAllowed(order, OrderStatusEnum.CANCELLED.getCode());
         order.setStatus(OrderStatusEnum.CANCELLED.getCode());
         orderMapper.updateById(order);
 

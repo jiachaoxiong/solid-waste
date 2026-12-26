@@ -34,7 +34,11 @@
             <el-button v-if="row.status === 1" type="success" link @click="handleConfirm(row)">
               确认方案
             </el-button>
-            <el-button v-if="row.status === 3 || row.status === 4" type="primary" link @click="handleComplete(row)">
+            <!--
+              后端状态机要求「处置中(4)」才能迁移到「已完成(5)」，
+              因此这里只对 status === 4 开放 —— 运输中(3) 时点确认完成会被 409 拒绝。
+            -->
+            <el-button v-if="row.status === 4" type="primary" link @click="handleComplete(row)">
               确认完成
             </el-button>
             <el-button type="info" link @click="showDetail(row)">详情</el-button>
@@ -182,7 +186,8 @@ async function handleConfirm(row) {
 
 function handleComplete(row) {
   currentRow.value = row
-  rating.value = 0
+  // 默认 5 星：el-rate 初始为 0，而 0 不是合法评分（后端限定 1~5），直接提交会被 400 拒绝
+  rating.value = 5
   remark.value = ''
   rateVisible.value = true
 }
@@ -190,7 +195,13 @@ function handleComplete(row) {
 async function doComplete() {
   completing.value = true
   try {
-    await completeOrder(currentRow.value.id, authStore.userInfo?.enterpriseId, rating.value, remark.value)
+    // rating 为 0 表示用户主动清空星级 —— 该参数是可选的，传 null 而非 0，避免触发后端范围校验
+    await completeOrder(
+      currentRow.value.id,
+      authStore.userInfo?.enterpriseId,
+      rating.value > 0 ? rating.value : null,
+      remark.value
+    )
     ElMessage.success('订单已完成')
     rateVisible.value = false
     loadData()

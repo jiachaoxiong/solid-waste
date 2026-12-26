@@ -42,7 +42,11 @@
         <el-table-column prop="createTime" label="创建时间" width="180" align="center" />
         <el-table-column label="操作" width="220" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button v-if="row.status === 3 || row.status === 4" type="primary" link @click="openProgress(row)">
+            <!--
+              可推进的状态：已确认(2)→运输中(3)、运输中(3)→处置中(4)、处置中(4)→已完成(5)。
+              「已完成/已取消」是终态，不再提供入口。
+            -->
+            <el-button v-if="row.status === 2 || row.status === 3 || row.status === 4" type="primary" link @click="openProgress(row)">
               更新进度
             </el-button>
             <el-button type="success" link @click="$router.push(`/disposer/route/${row.id}`)">运输路线</el-button>
@@ -75,11 +79,15 @@
           <el-slider v-model="progressPercent" :min="0" :max="100" show-input />
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="progressStatus" style="width:100%">
-            <el-option label="运输中" :value="3" />
-            <el-option label="处置中" :value="4" />
-            <el-option label="已完成" :value="5" />
+          <!--
+            只提供「下一状态」一个选项：后端已加状态机校验（跳级/回退一律 409），
+            让用户自由选状态只会制造必然失败的请求。
+            当前状态 → 下一状态：已确认(2)→运输中(3)，运输中(3)→处置中(4)，处置中(4)→已完成(5)。
+          -->
+          <el-select v-model="progressStatus" style="width:100%" disabled>
+            <el-option :label="nextStatusText" :value="progressStatus" />
           </el-select>
+          <div class="status-hint">订单状态只能逐级推进，不可跳级或回退</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -101,7 +109,7 @@
  * - 取消订单（待确认状态才可取消）
  * - 分页
  */
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getOrderList, updateProgress, cancelOrder } from '../../api/disposer'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -132,7 +140,13 @@ const statusFilter = ref('')
 const progressVisible = ref(false)
 const progressText = ref('')       // 进度文字
 const progressPercent = ref(0)     // 完成百分比 0-100
-const progressStatus = ref(3)      // 订单状态
+const progressStatus = ref(3)      // 订单状态（打开弹窗时会被设为「下一状态」）
+
+/** 下一状态的中文文案 —— 状态选择器只展示这一个选项 */
+const nextStatusText = computed(() => {
+  const map = { 1: '待确认', 2: '已确认', 3: '运输中', 4: '处置中', 5: '已完成', 6: '已取消' }
+  return map[progressStatus.value] ?? '不可推进'
+})
 const currentRow = ref(null)       // 当前操作的订单
 
 onMounted(() => { loadData() })
@@ -151,11 +165,35 @@ function openProgress(row) {
   currentRow.value = row
   progressText.value = ''
   progressPercent.value = statusPercent(row.status)
-  progressStatus.value = row.status || 3
+  // 预设为「下一状态」：后端状态机只允许逐级前进，让用户选当前状态或跳级都会被 409 拒绝
+  progressStatus.value = nextStatusOf(row.status)
   progressVisible.value = true
 }
 
+/**
+ * 当前状态 → 允许迁移的下一状态
+ * <p>
+ * 与后端 {@code OrderStatusEnum.ALLOWED_TRANSITIONS} 必须保持一致：
+ * PENDING(1)→CONFIRMED(2)、CONFIRMED(2)→SHIPPING(3)、SHIPPING(3)→DISPOSING(4)、
+ * DISPOSING(4)→COMPLETED(5)，终态（已完成/已取消）无可迁移目标。
+ * <p>
+ * 「已确认 → 运输中」由处置方在此触发；「待确认 → 已确认」由产废方在 OrderManage.vue 触发，
+ * 因此本页面按钮只对 2/3/4 开放。
+ *
+ * @param {number} status 当前状态码
+ * @returns {number|null} 下一状态码；无可迁移目标时返回 null
+ */
+function nextStatusOf(status) {
+  const map = { 1: 2, 2: 3, 3: 4, 4: 5 }
+  return map[status] ?? null
+}
+
 async function doUpdateProgress() {
+  // 无可迁移目标（终态）时不该发请求 —— 按钮本身也不会出现，这里是防御
+  if (progressStatus.value == null) {
+    ElMessage.warning('当前订单状态不可再推进')
+    return
+  }
   updating.value = true
   try {
     await updateProgress(currentRow.value.id, progressStatus.value, authStore.userInfo?.userId)

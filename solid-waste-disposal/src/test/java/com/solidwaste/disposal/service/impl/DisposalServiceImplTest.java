@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.common.enums.OrderStatusEnum;
 import com.solidwaste.disposal.dto.DisposalOrderVO;
 import com.solidwaste.disposal.dto.DisposalPlanDTO;
@@ -28,6 +29,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -176,11 +181,12 @@ class DisposalServiceImplTest {
             // ★ 原子占用固废：条件更新影响 1 行表示抢单成功
             when(wasteInfoMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
-            // 处置企业存在
+            // 处置企业存在且已通过入驻审核（接单要求 auditStatus = 1）
             DisposerEnterprise disposer = new DisposerEnterprise();
             disposer.setId(50L);
             disposer.setUserId(disposerUserId);
             disposer.setEnterpriseName("北京环保科技公司");
+            disposer.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
             when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
 
             // 插入订单成功
@@ -233,6 +239,48 @@ class DisposalServiceImplTest {
             assertThat(result).isNotNull();
         }
 
+        /**
+         * 未通过入驻审核的处置企业不得接单。
+         * <p>
+         * 修复前 {@code submitPlan} 完全不读 {@code auditStatus} ——
+         * 任何刚注册（待审核）甚至已被驳回的企业都能直接接单，
+         * 「企业入驻审核」在业务链路上等于不存在。
+         * <p>
+         * 反事实：去掉 {@code AuditStatusEnum.isApproved} 校验 → 这组用例全部失败。
+         */
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(ints = {0, 2, 99})
+        @DisplayName("未通过审核（待审/驳回/脏值/null）的处置企业接单应被拒绝（403）")
+        void shouldRejectSubmitPlanWhenDisposerNotApproved(Integer auditStatus) {
+            Long disposerUserId = 100L;
+            WasteInfo waste = new WasteInfo();
+            waste.setId(1L);
+            waste.setStatus(1);
+            waste.setProducerId(5L);
+            when(wasteInfoMapper.selectById(1L)).thenReturn(waste);
+
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(disposerUserId);
+            disposer.setAuditStatus(auditStatus);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+
+            DisposalPlanDTO dto = new DisposalPlanDTO();
+            dto.setWasteId(1L);
+            dto.setAgreedQuantity(new BigDecimal("100"));
+
+            assertThatThrownBy(() -> disposalService.submitPlan(disposerUserId, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("尚未通过入驻审核")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
+
+            // 关键：被拒绝时既不能占用固废、也不能创建订单
+            verify(wasteInfoMapper, never()).update(isNull(), any(LambdaUpdateWrapper.class));
+            verify(orderMapper, never()).insert(any(DisposalOrder.class));
+        }
+
         @Test
         @DisplayName("并发接单：条件更新影响 0 行时应拒绝，且不得创建订单")
         void shouldRejectWhenWasteAlreadyClaimedByOthers() {
@@ -247,6 +295,8 @@ class DisposalServiceImplTest {
             DisposerEnterprise disposer = new DisposerEnterprise();
             disposer.setId(50L);
             disposer.setUserId(disposerUserId);
+            // 已通过审核：否则会先被审核校验拦下，测不到「已被他人接单」这条分支
+            disposer.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
             when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
             when(wasteInfoMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
 
@@ -489,14 +539,14 @@ class DisposalServiceImplTest {
         @Test
         @DisplayName("应该成功完成订单并记录评分和评价")
         void shouldCompleteOrderWithRating() {
-            // Given
+            // Given：状态机要求必须先由处置方推进到「处置中」，产废方才能确认完成
             Long orderId = 1L;
             Long producerId = 5L;
             DisposalOrder order = new DisposalOrder();
             order.setId(orderId);
             order.setProducerId(producerId);
             order.setWasteId(10L);
-            order.setStatus(OrderStatusEnum.CONFIRMED.getCode());
+            order.setStatus(OrderStatusEnum.DISPOSING.getCode());
 
             when(orderMapper.selectById(orderId)).thenReturn(order);
             when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
@@ -521,6 +571,149 @@ class DisposalServiceImplTest {
 
             // 固废状态应为已处置
             verify(wasteInfoMapper).updateById(any(WasteInfo.class));
+        }
+
+        /**
+         * 以下三组用例锁住「状态机服务端校验」—— 修复前 completeOrder 只校验归属，
+         * 任意状态（含已取消）的订单都能被置为已完成，等于产废方可以把已取消的交易「复活」。
+         * <p>
+         * 反事实：把 {@code assertTransitionAllowed} 调用去掉 → 这三组用例全部失败。
+         */
+        @Test
+        @DisplayName("已取消的订单不得被置为已完成（否则等于复活一笔已取消的交易）")
+        void shouldRejectCompletingCancelledOrder() {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.CANCELLED.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+
+            assertThatThrownBy(() -> disposalService.completeOrder(orderId, producerId, 5, "评价"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("不能变更为「已完成」")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+        }
+
+        @Test
+        @DisplayName("跳过「处置中」直接完成应被拒绝（跳级）")
+        void shouldRejectSkippingDisposingStage() {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.CONFIRMED.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+
+            assertThatThrownBy(() -> disposalService.completeOrder(orderId, producerId, 5, "评价"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("不能变更为「已完成」")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        @Test
+        @DisplayName("已完成的订单不得被重复完成（终态不可迁移）")
+        void shouldRejectCompletingAlreadyCompletedOrder() {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.COMPLETED.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+
+            assertThatThrownBy(() -> disposalService.completeOrder(orderId, producerId, 4, "改评价"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        /**
+         * 评分范围校验 —— 修复前 rating 原样落库，越界值会把 avgRating 统计拉成离谱数字。
+         */
+        @ParameterizedTest
+        @ValueSource(ints = {0, -1, 6, 99, Integer.MAX_VALUE, Integer.MIN_VALUE})
+        @DisplayName("评分越界应被拒绝（400），且不得写库")
+        void shouldRejectOutOfRangeRating(int rating) {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.DISPOSING.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+
+            assertThatThrownBy(() -> disposalService.completeOrder(orderId, producerId, rating, "评价"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("评分需在 1 到 5 之间")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(400);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1, 2, 3, 4, 5})
+        @DisplayName("1~5 的评分应被接受")
+        void shouldAcceptValidRating(int rating) {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.DISPOSING.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+            when(wasteInfoMapper.selectById(10L)).thenReturn(new WasteInfo());
+
+            disposalService.completeOrder(orderId, producerId, rating, "评价");
+
+            ArgumentCaptor<DisposalOrder> captor = ArgumentCaptor.forClass(DisposalOrder.class);
+            verify(orderMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getRating()).isEqualTo(rating);
+        }
+
+        @Test
+        @DisplayName("rating 为 null 表示不评分，应被接受（该参数是可选的）")
+        void shouldAcceptNullRating() {
+            Long orderId = 1L;
+            Long producerId = 5L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setProducerId(producerId);
+            order.setWasteId(10L);
+            order.setStatus(OrderStatusEnum.DISPOSING.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+            when(wasteInfoMapper.selectById(10L)).thenReturn(new WasteInfo());
+
+            disposalService.completeOrder(orderId, producerId, null, null);
+
+            ArgumentCaptor<DisposalOrder> captor = ArgumentCaptor.forClass(DisposalOrder.class);
+            verify(orderMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getRating()).isNull();
         }
     }
 
@@ -586,10 +779,12 @@ class DisposalServiceImplTest {
             me.setUserId(100L);
             when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(me);
 
-            // When & Then
+            // When & Then：状态机统一校验，提示里带上当前状态与目标状态
             assertThatThrownBy(() -> disposalService.cancelOrder(orderId, 100L))
                     .isInstanceOf(BusinessException.class)
-                    .hasMessage("订单当前状态不可取消");
+                    .hasMessageContaining("不能变更为「已取消」")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
 
             verify(orderMapper, never()).updateById(any(DisposalOrder.class));
         }
@@ -713,6 +908,132 @@ class DisposalServiceImplTest {
             ArgumentCaptor<WasteInfo> wasteCaptor = ArgumentCaptor.forClass(WasteInfo.class);
             verify(wasteInfoMapper).updateById(wasteCaptor.capture());
             assertThat(wasteCaptor.getValue().getStatus()).isEqualTo(3);
+        }
+
+        /**
+         * 以下用例锁住「处置方不能跳级/回退/写入非法状态码」。
+         * <p>
+         * 修复前 updateProgress 只校验归属，注释里写明「约定由前端按 2→3→4→5 提交，
+         * 服务端不做兜底」—— 任意状态码都会被直接落库。
+         * <p>
+         * 反事实：去掉 {@code assertTransitionAllowed} 调用 → 这组用例全部失败。
+         */
+        @ParameterizedTest
+        @CsvSource({
+                "1, 3",   // 待确认 → 运输中（跳过了「已确认」）
+                "1, 5",   // 待确认 → 已完成（跳两级）
+                "2, 4",   // 已确认 → 处置中（跳过「运输中」）
+                "2, 5",   // 已确认 → 已完成
+                "3, 5",   // 运输中 → 已完成（跳过「处置中」）
+                "5, 2",   // 已完成 → 已确认（状态回退）
+                "5, 1",   // 已完成 → 待确认（状态回退）
+                "6, 2",   // 已取消 → 已确认（复活已取消订单）
+                "4, 3",   // 处置中 → 运输中（状态回退）
+        })
+        @DisplayName("非法状态迁移（跳级/回退/复活）应被拒绝（409），且不得写库")
+        void shouldRejectIllegalTransition(int fromCode, int toCode) {
+            Long orderId = 1L;
+            Long userId = 100L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setDisposerId(50L);
+            order.setWasteId(10L);
+            order.setStatus(fromCode);
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(userId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+
+            assertThatThrownBy(() -> disposalService.updateProgress(orderId, toCode, userId))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+            // 状态非法时更不能联动改固废状态
+            verify(wasteInfoMapper, never()).updateById(any(WasteInfo.class));
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {0, 7, 99, -1})
+        @DisplayName("不存在的状态码应被拒绝（400，属参数错误而非状态冲突）")
+        void shouldRejectUnknownStatusCode(int statusCode) {
+            Long orderId = 1L;
+            Long userId = 100L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setDisposerId(50L);
+            order.setStatus(OrderStatusEnum.CONFIRMED.getCode());
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(userId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+
+            assertThatThrownBy(() -> disposalService.updateProgress(orderId, statusCode, userId))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("订单状态不合法")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(400);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        @Test
+        @DisplayName("库里存着枚举外的脏状态时不得继续写入（否则会制造更脏的数据）")
+        void shouldRejectOrderWithCorruptedStatus() {
+            Long orderId = 1L;
+            Long userId = 100L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setDisposerId(50L);
+            order.setStatus(99);   // 历史脏数据
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(userId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+
+            assertThatThrownBy(() ->
+                    disposalService.updateProgress(orderId, OrderStatusEnum.SHIPPING.getCode(), userId))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("订单当前状态异常")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(409);
+
+            verify(orderMapper, never()).updateById(any(DisposalOrder.class));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"2, 3", "3, 4", "4, 5"})
+        @DisplayName("合法逐级迁移应被放行")
+        void shouldAllowLegalForwardTransition(int fromCode, int toCode) {
+            Long orderId = 1L;
+            Long userId = 100L;
+            DisposalOrder order = new DisposalOrder();
+            order.setId(orderId);
+            order.setDisposerId(50L);
+            order.setWasteId(10L);
+            order.setStatus(fromCode);
+
+            when(orderMapper.selectById(orderId)).thenReturn(order);
+            DisposerEnterprise disposer = new DisposerEnterprise();
+            disposer.setId(50L);
+            disposer.setUserId(userId);
+            when(disposerMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disposer);
+            when(orderMapper.updateById(any(DisposalOrder.class))).thenReturn(1);
+            // 只有迁移到「已完成」时才会联动查固废，其余目标状态用不到它 —— 标 lenient 避免严格模式报错
+            lenient().when(wasteInfoMapper.selectById(10L)).thenReturn(new WasteInfo());
+
+            disposalService.updateProgress(orderId, toCode, userId);
+
+            ArgumentCaptor<DisposalOrder> captor = ArgumentCaptor.forClass(DisposalOrder.class);
+            verify(orderMapper).updateById(captor.capture());
+            assertThat(captor.getValue().getStatus()).isEqualTo(toCode);
         }
     }
 }
