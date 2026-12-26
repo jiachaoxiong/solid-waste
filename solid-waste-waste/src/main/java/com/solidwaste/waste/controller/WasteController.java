@@ -5,6 +5,7 @@ import com.solidwaste.common.PageResult;
 import com.solidwaste.common.util.PageUtils;
 import com.solidwaste.common.Result;
 import com.solidwaste.common.util.CurrentUserUtil;
+import com.solidwaste.common.util.DesensitizeUtil;
 import com.solidwaste.enterprise.service.ProducerEnterpriseService;
 import com.solidwaste.waste.dto.WasteDetailVO;
 import com.solidwaste.waste.dto.WastePublishDTO;
@@ -246,7 +247,10 @@ public class WasteController {
         // 分页参数统一归一化，避免 size 过大拖垮查询
         query.setPage(PageUtils.normalizePage(query.getPage()));
         query.setSize(PageUtils.normalizeSize(query.getSize()));
-        return Result.ok(wasteService.queryList(query));
+        PageResult<WasteDetailVO> result = wasteService.queryList(query);
+        // ★ 公开出口必须脱敏：匿名调用方可分页遍历全站固废，原样返回等于开放企业联系方式爬取
+        result.getRecords().forEach(WasteController::maskContactPhone);
+        return Result.ok(result);
     }
 
     /**
@@ -268,7 +272,31 @@ public class WasteController {
      */
     @GetMapping("/public/waste/{wasteId}")
     public Result<WasteDetailVO> publicDetail(@PathVariable Long wasteId) {
-        return Result.ok(wasteService.getDetail(wasteId));
+        WasteDetailVO detail = wasteService.getDetail(wasteId);
+        // ★ 同上：公开详情同样必须脱敏
+        maskContactPhone(detail);
+        return Result.ok(detail);
+    }
+
+    /**
+     * 对固废详情中的企业联系电话做掩码 —— <b>仅供公开接口调用</b>
+     * <p>
+     * <b>为什么脱敏在 Controller 而不是 Service / VO</b>：{@code getDetail} 与
+     * {@code queryList} 同时服务于公开接口与登录后的企业端，而脱敏是<b>出口属性</b>
+     * 而非数据属性 —— 登录用户（业务方）需要完整号码才能联系对方。
+     * 把它做进 Service 或 VO 会连带把登录端也掩码掉，属于功能倒退。
+     * <p>
+     * <b>注意</b>：本方法<b>原地修改</b>传入的 VO。公开接口拿到的都是 Service 每次
+     * 新建的 VO 实例（{@code toDetailVO}），不存在与缓存共享同一对象的情况，
+     * 因此原地修改是安全的；若将来改为缓存 VO 对象，必须改为返回副本。
+     *
+     * @param detail 固废详情VO，可为 null（Service 抛异常时不会走到这里，防御性处理）
+     */
+    private static void maskContactPhone(WasteDetailVO detail) {
+        if (detail == null) {
+            return;
+        }
+        detail.setContactPhone(DesensitizeUtil.maskPhone(detail.getContactPhone()));
     }
 
     /**

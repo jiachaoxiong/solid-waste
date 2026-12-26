@@ -2,6 +2,8 @@ package com.solidwaste.enterprise.controller;
 
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.enums.AuditStatusEnum;
+import com.solidwaste.common.util.DesensitizeUtil;
 import com.solidwaste.enterprise.entity.DisposerEnterprise;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.DisposerEnterpriseMapper;
@@ -30,11 +32,16 @@ import java.util.Map;
  * <ul>
  *   <li><b>不复用 Service</b>：直接注入 Mapper 查询，因此<b>绕过了处置企业的 Redis 缓存</b>
  *       （每次访问都查库），同时也绕过了"企业不存在"的统一封装。</li>
- *   <li><b>不校验审核状态</b>：待审核(0) 甚至已驳回(2) 的企业，只要 id 存在就能通过本接口查到，
- *       公开页面上可能出现未经审核的企业资料 —— 若需限制，应在此补 auditStatus 判断。</li>
+ *   <li><b>只暴露已通过审核的企业</b>（本次新增）：此前本接口<b>不校验审核状态</b> ——
+ *       待审核(0) 甚至已驳回(2) 的企业只要 id 存在就能被匿名查到，
+ *       公开页面上会出现未经审核的企业资料，等于把审核环节的结论直接绕过。
+ *       现统一走 {@link AuditStatusEnum#isApproved}，未通过审核一律按「不存在」处理
+ *       （与不存在返回同一条提示，避免通过报错差异探测企业是否存在）。</li>
  *   <li><b>type 大小写敏感</b>：只认小写 {@code producer} / {@code disposer}（使用 equals 比较），
  *       传入 "PRODUCER" 会走到"不支持的企业类型"分支。</li>
- *   <li><b>字段仍存在未脱敏项</b>：联系人手机号按原样返回；licenseUrl 等内部字段未包含。</li>
+ *   <li><b>联系人手机号已脱敏</b>：本接口匿名可访问，原样返回等于开放批量爬取，
+ *       因此经 {@link DesensitizeUtil#maskPhone} 掩码为「前 3 后 4」。
+ *       登录后的企业端 / 管理端接口<b>不脱敏</b> —— 业务方需要完整号码才能联系对方。</li>
  *   <li><b>两个 Mapper 都是 BaseMapper</b>：{@code selectById} 自带逻辑删除条件，
  *       已删除企业返回"企业不存在"。</li>
  * </ul>
@@ -84,8 +91,9 @@ public class PublicEnterpriseController {
             // 查询产生企业的公开信息
             // 常量在前比较，防止 type 为 null 时空指针
             ProducerEnterprise e = producerEnterpriseMapper.selectById(id);
-            if (e == null) {
-                // 查不到即视为不存在；可能与 id 传错类型表有关（企业其实在处置企业表里）
+            // ★ 只暴露已通过审核的企业：未审核/已驳回的企业资料不应出现在公开页面上。
+            //   与「不存在」返回同一条提示，避免通过报错差异探测某个 id 的企业是否存在。
+            if (e == null || !AuditStatusEnum.isApproved(e.getAuditStatus())) {
                 throw new BusinessException("企业不存在");
             }
             result.put("id", e.getId());
@@ -98,12 +106,14 @@ public class PublicEnterpriseController {
             result.put("city", e.getCity());
             result.put("address", e.getAddress());
             result.put("contactPerson", e.getContactPerson());
-            result.put("contactPhone", e.getContactPhone());
+            // ★ 公开接口必须脱敏：匿名调用方可用脚本遍历 id 批量爬取全部企业联系方式
+            result.put("contactPhone", DesensitizeUtil.maskPhone(e.getContactPhone()));
             result.put("description", "-");  // 暂未实现企业简介字段
         } else if ("disposer".equals(type)) {
             // 查询处置企业的公开信息（包含处置能力和废物类型等特有字段）
             DisposerEnterprise e = disposerEnterpriseMapper.selectById(id);
-            if (e == null) {
+            // ★ 同上：未通过审核的处置企业不应对外暴露
+            if (e == null || !AuditStatusEnum.isApproved(e.getAuditStatus())) {
                 throw new BusinessException("企业不存在");
             }
             result.put("id", e.getId());
@@ -115,7 +125,8 @@ public class PublicEnterpriseController {
             result.put("city", e.getCity());
             result.put("address", e.getAddress());
             result.put("contactPerson", e.getContactPerson());
-            result.put("contactPhone", e.getContactPhone());
+            // ★ 同上：处置企业的联系方式同样必须脱敏
+            result.put("contactPhone", DesensitizeUtil.maskPhone(e.getContactPhone()));
             // disposalTypes 一列同时充当"处置方式"与"可处置废物类型"两个字段，语义偏弱，见实体注释
             result.put("disposalMethod", e.getDisposalTypes());
             result.put("wasteTypes", e.getDisposalTypes());

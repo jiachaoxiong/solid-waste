@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.common.PageResult;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
@@ -21,6 +22,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -63,11 +67,33 @@ class WasteServiceImplTest {
     /** 测试用的「当前登录用户ID」（产生企业用户） */
     private static final Long PRODUCER_USER_ID = 3L;
 
-    /** 构造产生企业实体（仅设置归属校验所需字段） */
+    /**
+     * 构造产生企业实体（仅设置归属校验所需字段）
+     * <p>
+     * <b>默认已通过审核</b>：发布固废要求企业 {@code auditStatus = 1}，
+     * 若不设置该字段，{@code AuditStatusEnum.isApproved(null)} 会判为未通过并抛 403。
+     * 需要「未审核」场景的用例请显式覆盖该字段。
+     */
     private static ProducerEnterprise buildProducerEnterprise(Long enterpriseId, Long userId) {
         ProducerEnterprise enterprise = new ProducerEnterprise();
         enterprise.setId(enterpriseId);
         enterprise.setUserId(userId);
+        enterprise.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
+        return enterprise;
+    }
+
+    /**
+     * 构造「已通过审核」的产生企业 —— 供发布用例 stub {@code selectById} 使用
+     * <p>
+     * 发布流程会按 producerId 查企业以校验审核状态，因此每个发布用例都必须 stub 它。
+     *
+     * @param enterpriseId 企业ID
+     * @return 审核通过的产生企业
+     */
+    private static ProducerEnterprise approvedProducer(Long enterpriseId) {
+        ProducerEnterprise enterprise = new ProducerEnterprise();
+        enterprise.setId(enterpriseId);
+        enterprise.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
         return enterprise;
     }
 
@@ -107,6 +133,7 @@ class WasteServiceImplTest {
             dto.setStorageAddress("北京市朝阳区某工地");
             dto.setHazardLevel(1);
 
+            when(producerEnterpriseMapper.selectById(producerId)).thenReturn(approvedProducer(producerId));
             when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
 
             // When：执行发布操作
@@ -135,6 +162,7 @@ class WasteServiceImplTest {
             dto.setQuantity(BigDecimal.ONE);
             dto.setStorageAddress("天津滨海新区");
 
+            when(producerEnterpriseMapper.selectById(producerId)).thenReturn(approvedProducer(producerId));
             when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
 
             // When
@@ -145,6 +173,60 @@ class WasteServiceImplTest {
             verify(wasteInfoMapper).insert(captor.capture());
             assertThat(captor.getValue().getPublishTime())
                     .isBeforeOrEqualTo(LocalDateTime.now());
+        }
+
+        /**
+         * 以下用例锁住「未通过入驻审核的企业不得发布固废」。
+         * <p>
+         * 修复前 {@code auditStatus} 在业务链路中完全未被读取 ——
+         * 任何刚注册（待审核）甚至已被驳回的企业都能直接往市场投放固废，
+         * 「企业入驻审核」这一环在业务上等于不存在。
+         * <p>
+         * 反事实：去掉 {@code assertProducerApproved} 调用 → 这三个用例全部失败。
+         */
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(ints = {0, 2, 99})
+        @DisplayName("未通过审核（待审/驳回/脏值/null）的企业发布固废应被拒绝（403）")
+        void shouldRejectPublishWhenProducerNotApproved(Integer auditStatus) {
+            Long producerId = 1L;
+            ProducerEnterprise enterprise = new ProducerEnterprise();
+            enterprise.setId(producerId);
+            enterprise.setAuditStatus(auditStatus);
+            when(producerEnterpriseMapper.selectById(producerId)).thenReturn(enterprise);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("建筑渣土");
+            dto.setQuantity(BigDecimal.ONE);
+
+            assertThatThrownBy(() -> wasteService.publish(producerId, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("尚未通过入驻审核")
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
+
+            // 关键：被拒绝时绝不能写库
+            verify(wasteInfoMapper, never()).insert(any(WasteInfo.class));
+        }
+
+        @Test
+        @DisplayName("企业记录不存在时同样拒绝发布（不得 NPE，也不得写库）")
+        void shouldRejectPublishWhenProducerMissing() {
+            Long producerId = 1L;
+            when(producerEnterpriseMapper.selectById(producerId)).thenReturn(null);
+
+            WastePublishDTO dto = new WastePublishDTO();
+            dto.setCategoryId(10L);
+            dto.setWasteName("建筑渣土");
+            dto.setQuantity(BigDecimal.ONE);
+
+            assertThatThrownBy(() -> wasteService.publish(producerId, dto))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getCode())
+                    .isEqualTo(403);
+
+            verify(wasteInfoMapper, never()).insert(any(WasteInfo.class));
         }
     }
 
@@ -157,11 +239,12 @@ class WasteServiceImplTest {
     @DisplayName("发布/修改固废时补齐坐标")
     class CoordinateDefaults {
 
-        /** 构造一个只有城市、没有坐标的产生企业（老数据的样子） */
+        /** 构造一个只有城市、没有坐标的产生企业（老数据的样子）—— 已通过审核，否则发布会被 403 拦下 */
         private ProducerEnterprise producerWithCity(String city) {
             ProducerEnterprise producer = new ProducerEnterprise();
             producer.setId(1L);
             producer.setCity(city);
+            producer.setAuditStatus(AuditStatusEnum.APPROVED.getCode());
             return producer;
         }
 
@@ -202,7 +285,6 @@ class WasteServiceImplTest {
             dto.setQuantity(BigDecimal.ONE);
 
             wasteService.publish(1L, dto);
-
             ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
             verify(wasteInfoMapper).insert(captor.capture());
             assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("118.1802");
@@ -212,6 +294,7 @@ class WasteServiceImplTest {
         @Test
         @DisplayName("发布：调用方显式传入坐标时以传入值为准")
         void shouldPreferExplicitCoordinatesOnPublish() {
+            when(producerEnterpriseMapper.selectById(1L)).thenReturn(approvedProducer(1L));
             when(wasteInfoMapper.insert(any(WasteInfo.class))).thenReturn(1);
 
             WastePublishDTO dto = new WastePublishDTO();
@@ -226,8 +309,10 @@ class WasteServiceImplTest {
             ArgumentCaptor<WasteInfo> captor = ArgumentCaptor.forClass(WasteInfo.class);
             verify(wasteInfoMapper).insert(captor.capture());
             assertThat(captor.getValue().getLongitude()).isEqualByComparingTo("115.0000");
-            // 显式给了坐标就不该再去查企业
-            verify(producerEnterpriseMapper, never()).selectById(anyLong());
+            assertThat(captor.getValue().getLatitude()).isEqualByComparingTo("37.0000");
+            // 注：原断言「显式给了坐标就不该再去查企业」已失效 ——
+            // 发布流程现在必须查企业以校验入驻审核状态（assertProducerApproved），
+            // 该查询与坐标推导无关，坐标仍以显式传入值为准。
         }
 
         @Test

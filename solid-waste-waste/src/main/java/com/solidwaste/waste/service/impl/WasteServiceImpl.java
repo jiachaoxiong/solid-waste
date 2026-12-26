@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.PageResult;
+import com.solidwaste.common.enums.AuditStatusEnum;
 import com.solidwaste.common.enums.CityGeoEnum;
 import com.solidwaste.enterprise.entity.ProducerEnterprise;
 import com.solidwaste.enterprise.mapper.ProducerEnterpriseMapper;
@@ -122,6 +123,10 @@ public class WasteServiceImpl implements WasteService {
     @Override
     @Transactional
     public void publish(Long producerId, WastePublishDTO dto) {
+        // ★ 审核状态校验：未通过审核的企业不得发布固废（此前完全不看 auditStatus，
+        //   入驻审核形同虚设 —— 任何刚注册的企业都能直接往市场投放固废）
+        assertProducerApproved(producerId);
+
         WasteInfo wasteInfo = new WasteInfo();
         // DTO 与实体同名字段反射拷贝；DTO 中不含 producerId/status/publishTime，所以随后必须显式补齐
         // 坐标单独处理（见 applyCoordinates），因此先排除、避免"拷贝成 null 再推导"的隐式依赖
@@ -133,6 +138,30 @@ public class WasteServiceImpl implements WasteService {
         applyCoordinates(wasteInfo, dto, null, null);
         // 本方法只有一条写语句，@Transactional 在此并非必需，保留是为与同类写方法保持一致、便于后续扩展
         wasteInfoMapper.insert(wasteInfo);
+    }
+
+    /**
+     * 校验产生企业已通过入驻审核
+     * <p>
+     * <b>为什么需要它</b>：修复前 {@code auditStatus} 只在管理端审核与列表筛选中使用，
+     * 业务链路<b>完全不看它</b> —— 待审核(0) 甚至已驳回(2) 的企业都能发布固废，
+     * 「企业入驻审核」这一环在业务上等于不存在。
+     * <p>
+     * <b>判定口径</b>：统一走 {@link AuditStatusEnum#isApproved}。
+     * {@code null} 与枚举外的值一律判为「未通过」—— 该列没有数据库默认值，
+     * 历史数据可能为 NULL，判为未通过是安全的一侧（宁可让它去补审核）。
+     * <p>
+     * <b>注意</b>：本方法只校验发布资格，<b>不校验</b>企业是否存在 ——
+     * 企业不存在时 {@code producerId} 指向空记录，同样返回未通过，提示文案统一为「未通过审核」。
+     *
+     * @param producerId 产生企业ID
+     * @throws BusinessException 企业未通过审核（403）
+     */
+    private void assertProducerApproved(Long producerId) {
+        ProducerEnterprise enterprise = producerEnterpriseMapper.selectById(producerId);
+        if (enterprise == null || !AuditStatusEnum.isApproved(enterprise.getAuditStatus())) {
+            throw new BusinessException(403, "企业尚未通过入驻审核，暂不能发布固废");
+        }
     }
 
     /**
