@@ -1,6 +1,8 @@
 package com.solidwaste.statistics.dto;
 
 import lombok.Data;
+
+import java.io.Serializable;
 import java.math.BigDecimal;
 
 /**
@@ -36,8 +38,17 @@ import java.math.BigDecimal;
  * 但由 {@code BigDecimal.valueOf(double)} 构造，精度已受 double 转换影响；
  * 序列化后是 JSON 数字而非字符串，大数值在前端可能被转为浮点。
  */
+/**
+ * <b>可序列化约定</b>：本类会被 {@code @Cacheable} 缓存到 Redis（Spring 的 RedisCache 默认用
+ * JDK 序列化），因此必须实现 {@link Serializable} 并显式声明 {@code serialVersionUID} ——
+ * 不声明时 UID 由编译器按字段签名计算，加一个字段就会让存量缓存全部反序列化失败
+ * （本项目已在 2026-09-26 因此类事故导致接口持续 500，见 {@code CacheConfig} 类注释）。
+ */
 @Data
-public class RegionStatsVO {
+public class RegionStatsVO implements Serializable {
+
+    /** 显式序列化版本号 —— 加字段时<b>不要</b>改它 */
+    private static final long serialVersionUID = 1L;
 
     /** 地区名称（北京/天津/河北） */
     private String regionName;

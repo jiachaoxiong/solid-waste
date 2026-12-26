@@ -1,17 +1,22 @@
 package com.solidwaste.statistics.controller;
 
+import com.solidwaste.common.RateLimitExceededException;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.ClientIpResolver;
+import com.solidwaste.common.util.RedisRateLimiter;
 import com.solidwaste.statistics.dto.CityStatsVO;
 import com.solidwaste.statistics.dto.OrderTrendVO;
 import com.solidwaste.statistics.dto.OverviewVO;
 import com.solidwaste.statistics.dto.RegionStatsVO;
 import com.solidwaste.statistics.service.StatisticsService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -62,6 +67,53 @@ public class StatisticsController {
     private final StatisticsService statisticsService;
 
     /**
+     * 基于 Redis 的固定窗口限流器 —— 计数跨实例共享
+     */
+    private final RedisRateLimiter rateLimiter;
+
+    /**
+     * 客户端 IP 解析器 —— 限流维度的可信来源（默认不信任客户端可控的代理头）
+     */
+    private final ClientIpResolver clientIpResolver;
+
+    /**
+     * 单 IP 每分钟允许的统计查询次数
+     * <p>
+     * 取 60 是「够数据大屏轮询 + 门户首页加载，又能把攻击者的重查询次数压到可承受范围」的折中：
+     * 6 个接口各调一次是 6 次，大屏每 10 秒刷新一轮是 6 次/分，60 次/分留了 10 倍余量。
+     * <p>
+     * 注意阈值是<b>写死在代码里</b>的，调整需要重新编译 —— 与 {@code AiController} 的匿名限流一致。
+     */
+    private static final int STATS_IP_LIMIT = 60;
+
+    /** 限流窗口 —— 固定窗口，存在临界突刺，用于防刷足够 */
+    private static final Duration RATE_LIMIT_WINDOW = Duration.ofMinutes(1);
+
+    /** 限流 key 前缀 —— 与 AI、认证的限流键空间隔离 */
+    private static final String STATS_IP_KEY_PREFIX = "rate:stats:";
+
+    /**
+     * 按客户端 IP 执行固定窗口限流
+     * <p>
+     * 6 个统计接口<b>共用同一个计数器</b>（同一前缀），因此「6 个接口各刷一轮」
+     * 不会得到 6 倍配额 —— 攻击者无法通过换接口绕过限制。
+     * <p>
+     * <b>可用性取舍</b>：{@link RedisRateLimiter} 在 Redis 故障时 fail-open 放行，
+     * 因此本方法不能被当作「一定生效的防线」；配合 Service 层的缓存后，
+     * 即使限流短暂失效，单次重查询的成本也已被缓存摊薄。
+     *
+     * @param request HTTP 请求，用于解析客户端 IP
+     * @throws RateLimitExceededException 已超限时抛出，由全局处理器映射为 HTTP 429
+     */
+    private void enforceIpRateLimit(HttpServletRequest request) {
+        String clientIp = clientIpResolver.resolve(request);
+        if (rateLimiter.tryAcquire(STATS_IP_KEY_PREFIX + clientIp, STATS_IP_LIMIT, RATE_LIMIT_WINDOW) < 0) {
+            // 提示刻意不含阈值与剩余时间，避免被用来探测限流策略
+            throw new RateLimitExceededException("请求过于频繁，请稍后再试");
+        }
+    }
+
+    /**
      * 获取平台数据概览
      * <p>
      * 包含累计企业数、固废发布总数、累计处置量、资源化利用率、
@@ -75,7 +127,8 @@ public class StatisticsController {
      *         {@code data} 为 {@link OverviewVO}，字段全部有值，<b>不会为 null</b>
      */
     @GetMapping("/public/statistics/overview")
-    public Result<OverviewVO> overview() {
+    public Result<OverviewVO> overview(HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getOverview());
     }
 
@@ -96,7 +149,8 @@ public class StatisticsController {
      *         {@code data} 为 {@code List<RegionStatsVO>}，长度恒为 3，不会为 null
      */
     @GetMapping("/public/statistics/region")
-    public Result<List<RegionStatsVO>> regionStats() {
+    public Result<List<RegionStatsVO>> regionStats(HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getRegionStats());
     }
 
@@ -117,7 +171,8 @@ public class StatisticsController {
      *         {@code data} 为元素 key 顺序固定的 List，无数据时为空列表（不是 null）
      */
     @GetMapping("/public/statistics/category")
-    public Result<List<Map<String, Object>>> categoryStats() {
+    public Result<List<Map<String, Object>>> categoryStats(HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getCategoryStats());
     }
 
@@ -137,7 +192,8 @@ public class StatisticsController {
      *         无处置企业时为空列表（不是 null）
      */
     @GetMapping("/public/statistics/ranking")
-    public Result<List<Map<String, Object>>> ranking() {
+    public Result<List<Map<String, Object>>> ranking(HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getEnterpriseRanking());
     }
 
@@ -153,7 +209,8 @@ public class StatisticsController {
      * @return 城市统计列表，统一响应体 {@code Result}；无固废时 {@code data} 为空列表（不是 null）
      */
     @GetMapping("/public/statistics/city")
-    public Result<List<CityStatsVO>> cityStats() {
+    public Result<List<CityStatsVO>> cityStats(HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getCityStats());
     }
 
@@ -176,7 +233,9 @@ public class StatisticsController {
      */
     @GetMapping("/public/statistics/order-trend")
     public Result<List<OrderTrendVO>> orderTrend(
-            @RequestParam(value = "months", defaultValue = "12") int months) {
+            @RequestParam(value = "months", defaultValue = "12") int months,
+            HttpServletRequest httpRequest) {
+        enforceIpRateLimit(httpRequest);
         return Result.ok(statisticsService.getOrderTrend(months));
     }
 }

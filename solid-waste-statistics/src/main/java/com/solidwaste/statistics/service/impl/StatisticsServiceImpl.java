@@ -19,6 +19,7 @@ import com.solidwaste.waste.entity.WasteInfo;
 import com.solidwaste.waste.mapper.WasteCategoryMapper;
 import com.solidwaste.waste.mapper.WasteInfoMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -45,6 +46,12 @@ import java.util.stream.Collectors;
  *       好处是逻辑直观、不需要维护 XML；代价是<b>每次调用都会把整表加载进内存</b>
  *       （固废表、订单表、企业表全量），数据量增长后这里会最先成为性能瓶颈。
  *       优化方向很明确：把过滤与求和下推到 SQL，或对结果加缓存。</li>
+ *   <li><b>已加结果缓存（本次新增）</b>：五个无参方法与趋势方法都标注了
+ *       {@code @Cacheable(value = "statistics")}，把「每个请求都全表扫描 + 内存聚合」
+ *       降为「每个 TTL 周期一次」。TTL 取自 {@code spring.cache.redis.time-to-live}（30 分钟），
+ *       因此统计数字最多滞后 30 分钟 —— 对平台概览与大屏可接受，
+ *       但<b>不适用</b>于需要实时精确的场景（结算、对账）。
+ *       <b>根本解法仍是聚合下推 SQL</b>，缓存只是把成本摊薄。</li>
  *   <li><b>只读、无事务</b>：本类未标注 {@code @Transactional}，四个方法都是只读查询。
  *       也因此多次查询之间<b>不保证快照一致</b>：并发写入时，「企业数」和「固废数」
  *       可能取自不同时刻，统计结果允许存在这种轻微偏差，不要当成 bug。</li>
@@ -72,6 +79,16 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class StatisticsServiceImpl implements StatisticsService {
+
+    /**
+     * 统计结果缓存区名称 —— 与企业信息缓存（{@code enterprise}）分开，
+     * 便于在 {@code application.yml} 里给两者配不同的 TTL。
+     * <p>
+     * TTL 由 {@code spring.cache.redis.time-to-live} 统一控制（当前 30 分钟），
+     * 因此统计数字最多滞后 30 分钟 —— 对「平台概览/大屏」这类聚合指标是可接受的，
+     * 但<b>不要</b>把本缓存用在需要实时精确的场景（如结算、对账）。
+     */
+    public static final String CACHE_STATS = "statistics";
 
     /** 产生企业 Mapper —— 用于企业计数与「地区 → 企业ID集合」的换算 */
     private final ProducerEnterpriseMapper producerMapper;
@@ -120,6 +137,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      *         比率为 0 值场景返回 {@code 0.0} 而不是 null 或 NaN，<b>本方法不会返回 null</b>
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'overview'")
     public OverviewVO getOverview() {
         OverviewVO vo = new OverviewVO();
         // 统计企业总数
@@ -225,6 +243,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      *         无任何数据时返回三条全 0 对象而不是空列表，<b>本方法不会返回 null</b>
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'region'")
     public List<RegionStatsVO> getRegionStats() {
         // 地区列表硬编码：取值必须与库中 province 字段完全一致（含"市/省"后缀），顺序即返回顺序
         String[] regions = {"北京", "天津", "河北"};
@@ -337,6 +356,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      *         无任何一级分类时返回<b>空列表</b>而不是 null
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'category'")
     public List<Map<String, Object>> getCategoryStats() {
         List<Map<String, Object>> result = new ArrayList<>();
         // 获取所有一级分类
@@ -447,6 +467,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      *         无任何处置企业时返回<b>空列表</b>而不是 null
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'ranking'")
     public List<Map<String, Object>> getEnterpriseRanking() {
         List<Map<String, Object>> result = new ArrayList<>();
         // 全表加载处置企业与全部订单（此处未按状态预筛，状态过滤放到下面的 Stream 里做）
@@ -580,6 +601,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      * @return 城市统计列表；无固废时返回空列表（不是 null）
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'city'")
     public List<CityStatsVO> getCityStats() {
         // 固废全表：口径与 totalWastePublished 一致，含已下架
         List<WasteInfo> allWaste = wasteInfoMapper.selectList(null);
@@ -634,6 +656,7 @@ public class StatisticsServiceImpl implements StatisticsService {
      * @return 按月升序的趋势列表，长度恒为夹取后的 months；无订单时为全 0 序列（不是空列表）
      */
     @Override
+    @Cacheable(value = CACHE_STATS, key = "'orderTrend:' + #months")
     public List<OrderTrendVO> getOrderTrend(int months) {
         // 上限保护：外部传 10000 也不会把整张订单表拉进内存
         int window = Math.max(1, Math.min(months, StatisticsService.MAX_TREND_MONTHS));

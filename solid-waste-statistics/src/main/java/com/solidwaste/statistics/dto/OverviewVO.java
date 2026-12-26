@@ -2,6 +2,8 @@ package com.solidwaste.statistics.dto;
 
 import lombok.Data;
 
+import java.io.Serializable;
+
 /**
  * 平台数据概览VO
  * <p>
@@ -31,9 +33,23 @@ import lombok.Data;
  * <p>
  * <b>注意</b>：本类是平铺结构，字段名即前端取值 key，<b>新增/改名属于接口契约变更</b>，
  * 需要与前端同步；若只想加指标而不破坏旧前端，应新增字段而不是替换现有字段。
+ * <p>
+ * <b>可序列化约定（本次新增）</b>：本类会被 {@code @Cacheable} 缓存到 Redis，
+ * 而 Spring 的 RedisCache 默认用 <b>JDK 序列化</b>存对象，因此必须实现 {@link Serializable}
+ * 并<b>显式声明 {@code serialVersionUID}</b>。
+ * <p>
+ * <b>为什么必须显式声明</b>：不声明时 UID 由编译器按字段签名计算 —— 给本类加一个字段
+ * （新增指标是这类 VO 的常见演进）就会让 UID 变化，历史缓存值全部反序列化失败。
+ * 本项目已在 2026-09-26 因此类事故导致「企业信息」接口持续 500（见 {@code CacheConfig} 类注释）。
+ * 显式声明后加字段不会破坏存量缓存（旧缓存反序列化时新字段为默认值）。
  */
 @Data
-public class OverviewVO {
+public class OverviewVO implements Serializable {
+
+    /**
+     * 显式序列化版本号 —— 加字段时<b>不要</b>改它，否则存量缓存会全部失效
+     */
+    private static final long serialVersionUID = 1L;
 
     /** 产生企业总数 */
     private Long totalProducers;

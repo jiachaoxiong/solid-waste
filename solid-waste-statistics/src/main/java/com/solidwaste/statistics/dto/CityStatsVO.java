@@ -2,6 +2,8 @@ package com.solidwaste.statistics.dto;
 
 import lombok.Data;
 
+import java.io.Serializable;
+
 /**
  * 城市统计VO —— 按城市汇总的固废发布量
  * <p>
@@ -29,8 +31,17 @@ import lombok.Data;
  * <b>注意</b>：只返回<b>有固废的城市</b>（不会像 {@link RegionStatsVO} 那样补齐空地区），
  * 因为城市数量不固定、补齐会污染图表坐标轴；前端需自行处理"城市很少"的情况。
  */
+/**
+ * <b>可序列化约定</b>：本类会被 {@code @Cacheable} 缓存到 Redis（Spring 的 RedisCache 默认用
+ * JDK 序列化），因此必须实现 {@link Serializable} 并显式声明 {@code serialVersionUID} ——
+ * 不声明时 UID 由编译器按字段签名计算，加一个字段就会让存量缓存全部反序列化失败
+ * （本项目已在 2026-09-26 因此类事故导致接口持续 500，见 {@code CacheConfig} 类注释）。
+ */
 @Data
-public class CityStatsVO {
+public class CityStatsVO implements Serializable {
+
+    /** 显式序列化版本号 —— 加字段时<b>不要</b>改它 */
+    private static final long serialVersionUID = 1L;
 
     /** 城市名（取自产生企业的 city）；无法归属时为「未知」 */
     private String cityName;
