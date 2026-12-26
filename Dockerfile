@@ -54,8 +54,11 @@ USER app
 EXPOSE 8080
 
 # 依赖 Actuator 健康端点（见 application.yml 的 management 配置与 SecurityWhitelist 放行）
+# ★ 用 liveness 而非聚合 health：liveness 只看进程自身状态，MySQL / Redis 抖动不会
+#   让 Docker 判定容器不健康并重启它（那会把可自愈的依赖故障放大成重启风暴）。
+#   依赖是否可用由编排层的 readiness 探针（/actuator/health/readiness）负责摘流量。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD curl -fsS http://localhost:8080/actuator/health || exit 1
+    CMD curl -fsS http://localhost:8080/actuator/health/liveness || exit 1
 
 # 生产 profile：不提供任何连接信息默认值，缺少必需环境变量会启动失败（刻意设计）
 ENV SPRING_PROFILES_ACTIVE=prod

@@ -16,6 +16,7 @@ import com.solidwaste.ai.quota.AiQuotaUsageService;
 import com.solidwaste.ai.quota.AiUsageReportVO;
 import com.solidwaste.common.RateLimitExceededException;
 import com.solidwaste.common.Result;
+import com.solidwaste.common.util.ClientIpResolver;
 import com.solidwaste.common.util.CurrentUserUtil;
 import com.solidwaste.common.util.RedisRateLimiter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,7 +25,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -144,6 +144,15 @@ public class AiController {
      * 其内部实现了 fail-open —— Redis 故障时降级放行，不会因为限流组件不可用而拖垮对话接口。
      */
     private final RedisRateLimiter rateLimiter;
+
+    /**
+     * 客户端 IP 解析器（构造器注入）
+     * <p>
+     * 限流维度的唯一可信来源。<b>不要</b>在控制器里直接读 {@code X-Forwarded-For} ——
+     * 那需要「应用在可信代理之后」这一部署前提，由 {@link ClientIpResolver} 统一把关，
+     * 默认不信任任何客户端可控的头，避免直连部署时限流被伪造头绕过。
+     */
+    private final ClientIpResolver clientIpResolver;
 
     /**
      * AI 用量查询服务（构造器注入）
@@ -432,41 +441,25 @@ public class AiController {
     /**
      * 解析客户端真实 IP —— 作为匿名限流的维度
      * <p>
-     * <b>前提与风险</b>：优先取 {@code X-Forwarded-For} 的第一段，这要求应用部署在
-     * <b>可信反向代理之后</b>，并由代理负责剥离客户端自带的同名请求头。
-     * 若应用直接对外暴露且网关未做处理，攻击者可伪造该头来绕过限流；
-     * 直连场景下该头通常不存在，方法会自动回退到 {@code getRemoteAddr()}。
+     * <b>已委托给 {@link ClientIpResolver}</b>：修复前本方法<b>无条件</b>优先取
+     * {@code X-Forwarded-For} 首段，只要应用未置于可信代理之后（或网关未剥离该头），
+     * 攻击者每次换一个随机值就能得到一个全新的限流 key —— 限流形同虚设，
+     * 而这里保护的是<b>真实付费的 LLM 调用</b>。
      * <p>
-     * <b>注意</b>：本方法只做"取值"，不判断代理是否可信，也不校验 IP 格式 ——
-     * 伪造出的任意字符串都会被当作限流 key 使用（因此无法通过该校验获得任何好处，
-     * 但可以无限更换 key 来绕过限流，这正是上面强调"必须在可信代理之后"的原因）。
+     * 现由 {@link ClientIpResolver} 统一把关：默认不信任任何代理头，
+     * 仅当 {@code app.security.trust-forwarded-headers=true} <b>且</b>对端地址在
+     * {@code app.security.trusted-proxies} 列表中时才采信。
      *
      * @param request HTTP 请求
      *                <p>
      *                不可为 null，由 Spring MVC 注入。
      * @return 客户端 IP
      *         <p>
-     *         恒为非 null：依次尝试 {@code X-Forwarded-For} 首段、{@code X-Real-IP}、
-     *         {@code getRemoteAddr()}；前两者为空或全空白时才会回退，
-     *         直连场景下最终返回的一定是 TCP 对端地址（不会被伪造）。
+     *         恒为非 null、非空白：可信代理转发的 XFF 首段 / X-Real-IP /
+     * TCP 对端地址（后者客户端无法伪造）。
      */
     private String resolveClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            // XFF 形如 "client, proxy1, proxy2"，只有第一段是原始客户端
-            // 取首段是为了在多层代理下仍按真实客户端限流；若代理未剥离伪造头则会失真
-            String first = forwarded.split(",")[0].trim();
-            if (StringUtils.hasText(first)) {
-                return first;
-            }
-        }
-        // 部分网关只设置 X-Real-IP 而不设置 XFF，这里作为第二优先级兜底
-        String realIp = request.getHeader("X-Real-IP");
-        if (StringUtils.hasText(realIp)) {
-            return realIp.trim();
-        }
-        // 最终兜底：TCP 对端地址，直连或代理未附加任何头时使用，无法被客户端伪造
-        return request.getRemoteAddr();
+        return clientIpResolver.resolve(request);
     }
 
     /**

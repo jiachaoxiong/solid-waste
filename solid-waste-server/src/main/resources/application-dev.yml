@@ -31,3 +31,10 @@ spring:
 jwt:
   # 仅供本地开发的固定弱密钥。生产必须通过 JWT_SECRET 注入强随机值（openssl rand -base64 32）
   secret: ${JWT_SECRET:dev-only-insecure-secret-change-me-in-production-please}
+
+# ===== CORS 允许的前端来源（逗号分隔）=====
+# dev 覆盖常见前端开发端口；prod profile 不提供默认值，必须由 CORS_ALLOWED_ORIGINS 注入。
+# 注意浏览器按「协议+主机+端口」严格全等匹配，且不能带结尾斜杠。
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:3001}

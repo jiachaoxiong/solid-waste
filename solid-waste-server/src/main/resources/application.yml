@@ -1,5 +1,10 @@
 server:
   port: ${SERVER_PORT:8080}
+  # ★ 优雅停机：收到 SIGTERM（docker stop / K8s 滚动发布）后不再接收新请求，
+  #   等在途请求处理完再退出。缺它时发布瞬间的在途请求会被硬切断 ——
+  #   用户看到「网络错误」，而 SSE 流式回答、20MB 文档上传这类长请求必然中招。
+  #   超时由下方 spring.lifecycle.timeout-per-shutdown-phase 兜底，不会无限等待。
+  shutdown: graceful
   tomcat:
     # 上传体积超过 multipart 上限时，Tomcat 默认会中断连接（前端只看到"网络错误"），
     # Spring 的异常处理器根本没机会返回提示。改为 -1（不限制"吞掉"的剩余字节），
@@ -9,6 +14,10 @@ server:
 spring:
   application:
     name: solid-waste
+  # 优雅停机的最长等待时间：超过后容器强制关闭，避免发布被个别僵尸连接卡住。
+  # 30 秒覆盖「一次带工具调用的 AI 流式回答」与「一篇 20MB 文档的同步向量化」的常见耗时。
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   # 默认激活 dev，保证 clone 下来开箱即用；
   # 生产环境必须显式指定 SPRING_PROFILES_ACTIVE=prod（见 application-prod.yml）
   profiles:
@@ -185,6 +194,17 @@ mybatis-plus:
 jwt:
   expiration: 86400000
 
+# ===== 客户端 IP 解析（限流维度的可信来源）=====
+# 默认不信任任何反向代理转发的客户端 IP 头：直连部署下若采信 X-Forwarded-For，
+# 攻击者每次换一个随机值就能得到全新的限流 key，限流形同虚设（本项目限流保护的是付费 LLM 调用）。
+# 仅当应用确实部署在可信反向代理之后、且该代理会剥离客户端自带的同名头时，
+# 才把 trust-forwarded-headers 设为 true，并在此列出代理的对端地址。
+# 注意：Docker bridge 网络下应用看到的可能是网关 IP（如 172.18.0.1），以容器内实际值为准。
+app:
+  security:
+    trust-forwarded-headers: ${TRUST_FORWARDED_HEADERS:false}
+    trusted-proxies: ${TRUSTED_PROXIES:}
+
 # Knife4j / OpenAPI 文档
 springdoc:
   swagger-ui:
@@ -210,6 +230,14 @@ management:
       show-details: never
       probes:
         enabled: true
+      # ★ 存活探针不检查外部依赖：Redis / MySQL 短暂抖动时若算作「未存活」，
+      #   编排层会重启整个容器，把一次可自愈的依赖故障放大成全站重启风暴。
+      #   readiness 才检查依赖（流量摘除，不重启），二者必须分离。
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db,redis
   info:
     env:
       enabled: true

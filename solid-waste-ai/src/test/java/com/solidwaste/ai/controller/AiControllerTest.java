@@ -18,6 +18,7 @@ import com.solidwaste.ai.quota.AiUsageMonthlyVO;
 import com.solidwaste.ai.quota.AiUsageReportVO;
 import com.solidwaste.common.BusinessException;
 import com.solidwaste.common.GlobalExceptionHandler;
+import com.solidwaste.common.util.ClientIpResolver;
 import com.solidwaste.common.util.RedisRateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -93,6 +94,15 @@ class AiControllerTest {
     @Mock
     private AiMemoryTransferPort memoryTransferPort;
 
+    /**
+     * 客户端 IP 解析器 Mock —— 限流维度的可信来源
+     * <p>
+     * 真实实现（{@code ClientIpResolver}）的防伪造语义由其自身测试覆盖；
+     * 这里只需让它返回一个稳定 IP，让限流 key 可预期。
+     */
+    @Mock
+    private ClientIpResolver clientIpResolver;
+
     /** 被测试的 AiController —— 注入 Mock 服务 */
     @InjectMocks
     private AiController aiController;
@@ -114,6 +124,8 @@ class AiControllerTest {
         // 默认放行；限流相关用例会单独覆盖该 stub
         lenient().when(rateLimiter.tryAcquire(anyString(), anyInt(), any(Duration.class)))
                 .thenReturn(19L);
+        // 解析器由自身测试覆盖防伪造语义，这里固定返回一个 IP 让限流 key 可预期
+        lenient().when(clientIpResolver.resolve(any())).thenReturn("203.0.113.1");
     }
 
     @Nested

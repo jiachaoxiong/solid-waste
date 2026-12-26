@@ -1,11 +1,15 @@
 package com.solidwaste.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -16,8 +20,8 @@ import java.util.List;
  * <p>
  * 安全策略：
  * <ul>
- *   <li>仅允许白名单中的域名（开发环境 localhost 系列）</li>
- *   <li>生产环境部署前应将 ALLOWED_ORIGINS 替换为实际的前端域名</li>
+ *   <li>仅允许白名单中的域名（默认值覆盖本地开发端口）</li>
+ *   <li>生产环境通过 {@code CORS_ALLOWED_ORIGINS} 环境变量注入实际前端域名</li>
  *   <li>允许携带 Cookie 和认证信息（Authorization 头）</li>
  *   <li>预检请求（OPTIONS）缓存 1 小时，减少重复请求</li>
  * </ul>
@@ -25,23 +29,24 @@ import java.util.List;
  * <p>
  * <b>关键设计</b>：
  * <ul>
- *   <li><b>为什么用白名单而不是通配符</b>：来源使用下面的 {@code ALLOWED_ORIGINS} 精确列举。
+ *   <li><b>为什么用白名单而不是通配符</b>：来源使用 {@link #allowedOrigins} 精确列举。
  *       本配置同时开启了 {@code allowCredentials(true)}，而按浏览器规范，
  *       「携带凭据的响应」<b>不允许</b>使用通配来源；一旦把来源写成 {@code "*"}，
  *       浏览器会直接拒绝该响应并报
  *       「Cannot use wildcard in Access-Control-Allow-Origin when credentials flag is included」。
  *       即这两项是<b>互斥</b>的，修改时不可只改其一。</li>
- *   <li><b>与 Spring Security 的执行顺序（需留意）</b>：本 {@link CorsFilter} 是普通的
- *       Servlet 过滤器 Bean，本类<b>没有</b>为它指定 {@code @Order}，因此按注册默认的最低优先级生效；
+ *   <li><b>来源必须可配置</b>：此前是编译期常量，<b>生产换域名要改代码重新打包</b>，
+ *       而 CORS 恰恰是「部署形态决定」而非「代码决定」的配置。现改为读取
+ *       {@code app.cors.allowed-origins}（逗号分隔），dev 保留本地端口默认值，
+ *       prod 由环境变量 {@code CORS_ALLOWED_ORIGINS} 注入。
+ *       <b>prod 未注入时保持为空列表</b>：宁可跨域失败（显式报错），
+ *       也不要静默放行一个意料之外的来源。</li>
+ *   <li><b>与 Spring Security 的执行顺序（本次已修复）</b>：本 {@link CorsFilter} 曾是普通
+ *       Servlet 过滤器 Bean 且<b>没有</b> {@code @Order}，按注册默认的最低优先级生效；
  *       而 Spring Security 过滤器链的默认 order 是 -100，会<b>更早</b>执行 ——
- *       即预检请求（OPTIONS）很可能是先进入安全链、之后才到达本过滤器。
- *       再叠加安全配置未显式放行 OPTIONS、兜底规则为 {@code anyRequest().authenticated()}，
- *       受保护路径的预检请求存在被 401 拒绝的风险（届时浏览器会表现为跨域失败）。
- *       排查时应先看浏览器 Network 面板中该 OPTIONS 请求的状态码；
- *       若确实被拦，可行做法是给本 Bean 加 {@code @Order(Ordered.HIGHEST_PRECEDENCE)}
- *       或在安全配置中启用 {@code http.cors(...)}。
- *       另外，开发环境前端常通过 Vite 代理转发请求，此时请求同源、根本不触发 CORS，
- *       该问题会被掩盖，只有在前后端真正分域部署时才会暴露。</li>
+ *       即预检请求（OPTIONS）先进入安全链，被 {@code anyRequest().authenticated()} 拦成 401，
+ *       浏览器表现为「跨域失败」而非 403，极难排查。
+ *       现标注 {@link Order}({@link Ordered#HIGHEST_PRECEDENCE}) 让它抢在安全链之前处理预检。</li>
  *   <li><b>实际鉴权方式</b>：JWT 通过 {@code Authorization} 请求头传递，并不依赖 Cookie；
  *       这里放开凭据主要是为兼容后续可能引入的会话式调用，而非当前链路所必需。</li>
  * </ul>
@@ -50,10 +55,10 @@ import java.util.List;
  * 静态资源、错误页（{@code /error}）等路径<b>不会</b>带上 CORS 响应头。
  * 若后续新增了不走 {@code /api} 前缀的接口，跨域会失败，需要同步扩展注册路径。
  * <p>
- * <b>注意（生产环境加固）</b>：当前允许了所有请求头与所有 HTTP 方法，属于开发期的宽松策略。
- * 上线前建议把 {@code allowedMethods} 收敛为实际用到的方法集合，
- * 并把 {@code allowedHeaders} 收敛为 {@code Authorization}、{@code Content-Type} 等必要项，
- * 以减小攻击面。
+ * <b>注意（请求头与方法已收敛）</b>：{@code allowedMethods} 收敛为实际用到的
+ * GET/POST/PUT/DELETE/PATCH/OPTIONS；{@code allowedHeaders} 收敛为
+ * {@code Authorization}、{@code Content-Type} 与 {@code X-Requested-With}，
+ * 不再是「全部放行」，以减小攻击面。
  *
  * @author solid-waste
  */
@@ -61,38 +66,51 @@ import java.util.List;
 public class CorsConfig {
 
     /**
-     * 允许跨域的前端源白名单 —— 仅这些域名可以跨域访问后端 API
+     * 允许跨域的前端源白名单 —— 由配置项 {@code app.cors.allowed-origins} 注入，逗号分隔
      * <p>
-     * 覆盖常见前端开发端口：3000（React）、3001、5173（Vite）
-     * <p>
-     * 注意：这是<b>静态常量</b>，改动后必须重新编译并重启应用才会生效，
-     * 无法通过配置中心热更新；若希望运维期可调整，应改为读取配置文件中的自定义项。
+     * dev profile 默认覆盖常见前端开发端口：3000（React）、3001、5173（Vite）及 127.0.0.1 系列。
+     * prod profile <b>不提供默认值</b>，必须由 {@code CORS_ALLOWED_ORIGINS} 注入。
      * <p>
      * 注意：浏览器比对来源时按「协议 + 主机 + 端口」三元组<b>严格全等</b>匹配，
      * 且不包含路径与结尾斜杠。因此：
      * <ul>
      *   <li>{@code http://localhost:3000} 与 {@code https://localhost:3000} 是两个不同来源；</li>
      *   <li>写成 {@code http://localhost:3000/}（带结尾斜杠）反而匹配不上；</li>
-     *   <li>用 IP 访问时写 {@code localhost} 的白名单不生效，反之亦然 ——
-     *       这就是同时列出 127.0.0.1 系列的原因。</li>
+     *   <li>用 IP 访问时写 {@code localhost} 的白名单不生效，反之亦然。</li>
      * </ul>
+     * <p>
+     * 注意：这是<b>启动期</b>读取的配置，不是静态常量 —— 改动后需重启应用生效，
+     * 仍无法热更新（项目未接入配置中心）。
      */
-    private static final List<String> ALLOWED_ORIGINS = List.of(
-            "http://localhost:3000",
-            "http://localhost:3001",
-            "http://localhost:5173",
-            "http://127.0.0.1:3000",
-            "http://127.0.0.1:3001"
-    );
+    @Value("${app.cors.allowed-origins:}")
+    private String allowedOrigins;
+
+    /**
+     * 允许的 HTTP 方法 —— 收敛为项目实际用到的集合，不再是 {@code "*"}
+     * <p>
+     * OPTIONS 必须保留：它是浏览器自动发出的预检请求，不放行会导致跨域整体失败。
+     */
+    private static final List<String> ALLOWED_METHODS =
+            List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS");
+
+    /**
+     * 允许的请求头 —— 收敛为必要项，不再是 {@code "*"}
+     * <p>
+     * Authorization 承载 JWT；Content-Type 承载 JSON / multipart；X-Requested-With
+     * 供前端标记 AJAX 请求（部分库会自动附加）。新增自定义头时必须同步这里，
+     * 否则该头会被浏览器在预检阶段拦掉。
+     */
+    private static final List<String> ALLOWED_HEADERS =
+            List.of("Authorization", "Content-Type", "X-Requested-With");
 
     /**
      * 注册 CORS 过滤器 —— 对所有 /api/** 路径生效
      * <p>
      * 配置说明：
      * <ul>
-     *   <li>allowedOrigins：白名单域名，生产环境需修改为实际域名</li>
-     *   <li>allowedHeaders：允许所有请求头</li>
-     *   <li>allowedMethods：允许所有 HTTP 方法（GET/POST/PUT/DELETE 等）</li>
+     *   <li>allowedOrigins：来自配置的白名单域名</li>
+     *   <li>allowedHeaders：仅必要的请求头</li>
+     *   <li>allowedMethods：仅实际用到的 HTTP 方法</li>
      *   <li>allowCredentials：允许携带 Cookie 和 Authorization 头</li>
      *   <li>maxAge：预检请求缓存时间（秒），1小时</li>
      *   <li>exposedHeader：允许前端 JavaScript 读取的响应头</li>
@@ -112,16 +130,19 @@ public class CorsConfig {
      * @return CorsFilter 实例
      */
     @Bean
+    // ★ 必须抢在 Spring Security 过滤器链（默认 order = -100）之前执行：
+    // 否则受保护路径的 OPTIONS 预检会先被 anyRequest().authenticated() 拦成 401。
+    @Order(Ordered.HIGHEST_PRECEDENCE)
     public CorsFilter corsFilter() {
         // 该 Bean 在应用启动时仅创建一次，因此下面每一项设置都等价于「全局跨域规则」
         CorsConfiguration config = new CorsConfiguration();
 
-        // 仅允许白名单中的域名访问（生产环境需修改为实际域名）
-        config.setAllowedOrigins(ALLOWED_ORIGINS);
-        // 允许所有请求头
-        config.addAllowedHeader("*");
-        // 允许所有 HTTP 方法
-        config.addAllowedMethod("*");
+        // 仅允许白名单中的域名访问；配置为空时得到空列表（不放行任何跨域来源）
+        config.setAllowedOrigins(parseOrigins());
+        // 仅允许必要请求头（不再是 "*"）
+        config.setAllowedHeaders(ALLOWED_HEADERS);
+        // 仅允许实际用到的 HTTP 方法（不再是 "*"）
+        config.setAllowedMethods(ALLOWED_METHODS);
         // 允许携带认证信息（Cookie、Authorization 头）
         // 注意：此项与「来源写成 *」互斥，后续改白名单时务必保留精确列举的写法
         config.setAllowCredentials(true);
@@ -138,5 +159,24 @@ public class CorsConfig {
         source.registerCorsConfiguration("/api/**", config);
         // 交给 Spring 容器托管为单例，全局共享同一份配置
         return new CorsFilter(source);
+    }
+
+    /**
+     * 解析逗号分隔的来源配置 —— 去除空白与空项
+     * <p>
+     * 配置为空或全是空白时返回<b>空列表</b>（而非抛异常）：
+     * 应用应当正常启动，只是跨域请求会被浏览器拒绝 —— 这在「同源部署 / 网关代理」
+     * 的形态下是完全正常的，不应因此启动失败。
+     *
+     * @return 来源列表，永不为 null
+     */
+    private List<String> parseOrigins() {
+        if (allowedOrigins == null || allowedOrigins.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(allowedOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .toList();
     }
 }

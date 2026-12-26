@@ -45,6 +45,15 @@ jwt:
   # 必须注入强随机密钥，缺失即启动失败
   secret: ${JWT_SECRET}
 
+# ===== CORS 允许的前端来源（逗号分隔）=====
+# 刻意不给默认值：跨域来源由部署形态决定，猜错等于把接口开放给意料之外的站点。
+# 未注入时列表为空 —— 跨域请求会被浏览器拒绝，但应用正常启动
+# （同源部署 / 网关代理形态下本就不需要 CORS）。
+# 例：CORS_ALLOWED_ORIGINS=https://sw.example.com,https://admin.sw.example.com
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+
 # 生产关闭接口文档，避免对外暴露内部接口清单
 springdoc:
   api-docs:
